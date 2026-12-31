@@ -9,10 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import app.boss.musicplayer.ui.BgDark
 import app.boss.musicplayer.ui.MusicApp
@@ -34,20 +31,11 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            // Keep the 1.15 fontScale cap (Huawei large-font fix): some OEMs
-            // report fontScale up to ~1.5. Layouts use adaptive min-heights
-            // and wrapping text (no fixed-height clipping) within that cap,
-            // so large-font users get bigger targets, not truncated labels.
-            val density = LocalDensity.current
-            CompositionLocalProvider(
-                LocalDensity provides Density(
-                    density = density.density,
-                    fontScale = density.fontScale.coerceAtMost(1.15f)
-                )
-            ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = BgDark) {
-                    MusicApp()
-                }
+            // No fontScale cap: honour the system font size (1.5 / 2.0
+            // included). Layouts adapt instead - min-heights, wrapping
+            // text, and paired actions stacking at large scales.
+            Surface(modifier = Modifier.fillMaxSize(), color = BgDark) {
+                MusicApp()
             }
         }
     }

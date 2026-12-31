@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +76,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,6 +112,13 @@ private enum class LibrarySegment(val label: String) {
     FAVORITES("我喜欢"), HISTORY("最近播放"), PLAYLISTS("歌单")
 }
 
+/**
+ * Why search is showing a notice. Only FAILED is retryable; empty input,
+ * no enabled source and no match each get their own accurate next action
+ * instead of a generic retry that cannot succeed.
+ */
+private enum class SearchNoticeKind { EMPTY_INPUT, NO_SOURCE, NO_MATCH, FAILED }
+
 /** A parsed-but-not-yet-approved source import awaiting domain confirmation. */
 private data class PendingImport(
     val code: String,
@@ -132,6 +142,7 @@ fun MusicApp() {
     val playlists by store.playlists.collectAsState()
     val health by store.health.collectAsState()
     val currentSong by controller.current.collectAsState()
+    val isPlaying by controller.isPlaying.collectAsState()
 
     var tab by remember { mutableStateOf(Tab.HOME) }
     var librarySegment by remember { mutableStateOf(LibrarySegment.FAVORITES) }
@@ -237,7 +248,7 @@ fun MusicApp() {
         scope.launch {
             val updated = sources.filterNot { it.id == plugin.id } + plugin
             runCatching { store.saveSources(updated) }
-                .onSuccess { toastMessage = "音源「${plugin.name}」导入成功，正在检测支持平台…" }
+                .onSuccess { toastMessage = "音源「${plugin.name}」已启用，正在识别渠道…" }
                 .onFailure { toastMessage = "保存失败：${it.message}" }
             pendingImport = null
             // Probe once so lxPlatforms is populated for source matching.
@@ -249,13 +260,13 @@ fun MusicApp() {
                 runCatching {
                     store.saveSources(store.sources.value.map { if (it.id == probed.id) probed else it })
                 }
-                // Step 2 done (auto-detected) -> step 3: land on search so a
-                // first-time user can play their first song right away.
-                // Count only; no channel/brand list in UI.
-                toastMessage = "检测完成，可用渠道 ${platforms.size} 个，去搜第一首歌吧"
+                // Step 2 (确认并启用) done -> step 3 搜歌播放: land on search.
+                // Channels are script-declared, not playback-verified, so
+                // say 识别到, never 可用. Count only; no brand list in UI.
+                toastMessage = "已启用，识别到 ${platforms.size} 个渠道，去搜第一首歌吧"
                 tab = Tab.SEARCH
             } else {
-                toastMessage = "已保存，但自动检测没通过，可在「音源」里点检测再试"
+                toastMessage = "已启用，但没识别到渠道，可在「音源」里点「检测可用性」再试"
                 tab = Tab.SOURCES
             }
         }
@@ -263,28 +274,39 @@ fun MusicApp() {
 
     // ------------------------------------------------------------- search
     var searchKeyword by remember { mutableStateOf("") }
-    var searchPlatform by remember { mutableStateOf("kw") }
+    var searchPlatform by remember { mutableStateOf(PLATFORMS.first()) }
     var searchResults by remember { mutableStateOf<List<Song>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     // Inline, recoverable search feedback: input and prior results are kept
     // on failure so a weak network never costs the user their typing.
     var searchNotice by remember { mutableStateOf<String?>(null) }
+    var searchNoticeKind by remember { mutableStateOf<SearchNoticeKind?>(null) }
     var searchSuggestion by remember { mutableStateOf<String?>(null) }
+    // True when the list on screen predates the latest failed/blocked
+    // search, so it can be labelled 上次结果 instead of passing as fresh.
+    var searchResultsStale by remember { mutableStateOf(false) }
 
     fun doSearch(overrideKeyword: String? = null) {
         val kw = (overrideKeyword ?: searchKeyword).trim().replace(Regex("\\s+"), " ")
         if (kw.isEmpty()) {
             searchNotice = "先输入歌名或歌手，再点搜索"
+            searchNoticeKind = SearchNoticeKind.EMPTY_INPUT
+            searchSuggestion = null
+            searchResultsStale = searchResults.isNotEmpty()
             return
         }
         if (overrideKeyword != null) searchKeyword = kw
         if (sources.none { it.enabled }) {
-            searchNotice = "还没有启用的音源，先到「音源」导入并启用，再回来搜"
+            searchNotice = "还没有启用的音源。先导入脚本、确认并启用，再回来搜歌"
+            searchNoticeKind = SearchNoticeKind.NO_SOURCE
+            searchSuggestion = null
+            searchResultsStale = searchResults.isNotEmpty()
             return
         }
         scope.launch {
             searching = true
             searchNotice = null
+            searchNoticeKind = null
             searchSuggestion = null
             try {
                 val source = sources.firstOrNull {
@@ -311,13 +333,20 @@ fun MusicApp() {
                     }
                 }
                 searchResults = results
+                searchResultsStale = false
                 if (results.isEmpty()) {
-                    searchNotice = "未找到匹配项，检查错别字，或只搜歌名试试"
+                    // No match is not a failure: retrying the same query
+                    // cannot help, so no retry - only a broader suggestion.
+                    searchNotice = "没有找到匹配的歌，换个关键词，或只搜歌名试试"
+                    searchNoticeKind = SearchNoticeKind.NO_MATCH
                     searchSuggestion = kw.substringBefore(" ").takeIf { it.isNotBlank() && it != kw }
                 }
             } catch (e: Exception) {
-                // Keep keyword + previous results; offer in-place retry.
+                // Keep keyword + previous results (labelled 上次结果);
+                // this is the one state where retry can succeed.
                 searchNotice = "网络不稳定，搜索没完成。输入已保留，点重试即可"
+                searchNoticeKind = SearchNoticeKind.FAILED
+                searchResultsStale = searchResults.isNotEmpty()
             } finally {
                 searching = false
             }
@@ -348,7 +377,7 @@ fun MusicApp() {
     fun playRandom() {
         if (randomLoading) return
         if (sources.none { it.enabled }) {
-            toastMessage = "还没有启用的音源，先导入一个 JS 音源再听"
+            toastMessage = "还没有启用的音源，先导入脚本并确认启用"
             tab = Tab.SOURCES
             return
         }
@@ -376,7 +405,7 @@ fun MusicApp() {
     fun loadHotChart() {
         if (hotLoading) return
         if (sources.none { it.enabled }) {
-            toastMessage = "还没有启用的音源，先导入一个 JS 音源再逛主题探索"
+            toastMessage = "还没有启用的音源，先导入脚本并确认启用"
             return
         }
         scope.launch {
@@ -448,6 +477,7 @@ fun MusicApp() {
                             hasEnabledSource = sources.any { it.enabled },
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
+                            currentIsPlaying = isPlaying,
                             randomLoading = randomLoading,
                             onRandom = ::playRandom,
                             onHotChart = {
@@ -472,9 +502,14 @@ fun MusicApp() {
                             results = searchResults,
                             searching = searching,
                             notice = searchNotice,
+                            noticeKind = searchNoticeKind,
                             suggestion = searchSuggestion,
+                            resultsStale = searchResultsStale,
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
+                            currentIsPlaying = isPlaying,
+                            hasEnabledSource = sources.any { it.enabled },
+                            onGoSources = { tab = Tab.SOURCES },
                             onSearch = { kw -> doSearch(kw) },
                             onPlay = { song -> controller.play(song, searchResults) },
                             onToggleFavorite = ::toggleFavorite
@@ -547,6 +582,7 @@ fun MusicApp() {
                             playlists = playlists,
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
+                            currentIsPlaying = isPlaying,
                             onPlay = { song, queue -> controller.play(song, queue) },
                             onToggleFavorite = ::toggleFavorite,
                             onSavePlaylists = { updated ->
@@ -564,6 +600,9 @@ fun MusicApp() {
                     loading = hotLoading,
                     favoriteKeys = favoriteKeys,
                     currentKey = currentSong?.uniqueKey,
+                    currentIsPlaying = isPlaying,
+                    hasEnabledSource = sources.any { it.enabled },
+                    onGoSources = { showHotChart = false; tab = Tab.SOURCES },
                     onClose = { showHotChart = false },
                     onRefresh = ::loadHotChart,
                     onPlay = { song, queue -> controller.play(song, queue) },
@@ -602,7 +641,7 @@ fun MusicApp() {
                 text = {
                     Column {
                         Text(
-                            "第 1 步：粘贴音源链接（.js）或音源代码。导入后会自动检测，检测通过就能搜歌播放。本应用不提供歌曲和音源，只导入你信任的脚本。",
+                            "第 1 步 · 导入脚本：粘贴音源链接（.js）或音源代码。下一步确认并启用，之后就能搜歌播放。本应用不提供歌曲和音源，只导入你信任的脚本。",
                             color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
                         )
                         Spacer(Modifier.height(10.dp))
@@ -637,7 +676,7 @@ fun MusicApp() {
                 onDismissRequest = { pendingImport = null },
                 containerColor = BgCard,
                 shape = RoundedCornerShape(FoliaTokens.RadiusSheet),
-                title = { Text("确认音源", color = TextPrimary) },
+                title = { Text("第 2 步 · 确认并启用", color = TextPrimary) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text(
@@ -651,13 +690,13 @@ fun MusicApp() {
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "第 2 步确认：第 3 步会自动检测，检测通过直接带你去搜歌。",
+                            "确认信任后启用，并自动识别渠道；第 3 步搜歌播放。",
                             color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
                         )
                         Spacer(Modifier.height(8.dp))
                         // Count only — no domain list / brand names in UI.
                         Text(
-                            "该脚本声明访问 ${pending.domains.size} 个域名。确认信任后再导入，确认后只放行它声明的范围。",
+                            "脚本声明访问 ${pending.domains.size} 个域名。启用后只放行它声明的范围。",
                             color = GoldAccent, fontSize = 14.sp, lineHeight = 20.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -665,7 +704,7 @@ fun MusicApp() {
                 },
                 confirmButton = {
                     TextButton(onClick = { confirmImport(pending) }) {
-                        Text("信任并导入", color = PinkAccent, fontWeight = FontWeight.Bold)
+                        Text("信任并启用", color = PinkAccent, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
@@ -698,6 +737,7 @@ private fun HomeScreen(
     hasEnabledSource: Boolean,
     favoriteKeys: Set<String>,
     currentKey: String?,
+    currentIsPlaying: Boolean,
     randomLoading: Boolean,
     onRandom: () -> Unit,
     onHotChart: () -> Unit,
@@ -736,33 +776,9 @@ private fun HomeScreen(
                 )
                 Text(greeting, color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp)
             }
-            // Search entry capsule (>=48dp touch target)
-            val searchInteraction = remember { MutableInteractionSource() }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = FoliaTokens.ScreenEdge)
-                    .heightIn(min = 56.dp)
-                    .pressScale(searchInteraction)
-                    .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
-                    .background(BgCardLight)
-                    .clickable(interactionSource = searchInteraction, indication = null) { onSearchEntry() }
-                    .padding(horizontal = FoliaTokens.Space20, vertical = FoliaTokens.Space12),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Filled.Search, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.width(FoliaTokens.Space12))
-                Text(
-                    "搜索歌曲、歌手、专辑", color = TextMuted,
-                    fontSize = 16.sp, lineHeight = 24.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.height(FoliaTokens.Space16))
-
             if (!hasEnabledSource) {
-                // New-user first screen: 3 clear steps to the first song.
-                // The import button is this screen's single gradient.
+                // Zero-source first screen: onboarding first, before search
+                // or any unusable entry, with the screen's one gradient.
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -783,116 +799,164 @@ private fun HomeScreen(
                     }
                     Spacer(Modifier.height(FoliaTokens.Space12))
                     Text(
-                        "1 导入你信任的 LX 脚本　2 自动检测可用性　3 搜歌播放\n本应用不提供歌曲和音源，导入前由你确认授权。",
+                        "$ONBOARDING_STEPS\n只导入你信任的脚本，本应用不提供歌曲和音源。",
                         color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
                     )
                     Spacer(Modifier.height(FoliaTokens.Space16))
-                    Row(horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)) {
-                        GradientButton("导入文件", Modifier.weight(1f)) { onImportFile() }
-                        SecondaryButton("粘贴链接", Modifier.weight(1f)) { onImportLink() }
+                    // The screen's one gradient: 导入文件. Link stays secondary.
+                    AdaptivePairedButtons(
+                        primaryText = "导入文件", onPrimary = onImportFile,
+                        secondaryText = "粘贴链接", onSecondary = onImportLink
+                    )
+                }
+                Spacer(Modifier.height(FoliaTokens.Space16))
+            }
+
+            // Search entry capsule (>=48dp touch target)
+            val searchInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = FoliaTokens.ScreenEdge)
+                    .heightIn(min = 56.dp)
+                    .pressScale(searchInteraction)
+                    .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
+                    .background(BgCardLight)
+                    .clickable(interactionSource = searchInteraction, indication = null) { onSearchEntry() }
+                    .padding(horizontal = FoliaTokens.Space20, vertical = FoliaTokens.Space12),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(FoliaTokens.Space12))
+                Text(
+                    "搜索歌曲、歌手、专辑", color = TextMuted,
+                    fontSize = 16.sp, lineHeight = 24.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(FoliaTokens.Space16))
+
+            // Random / explore need an enabled source; with none they are
+            // hidden rather than offered as dead ends (onboarding above is
+            // the one gradient). At large font the cards stack full-width.
+            if (hasEnabledSource) {
+                val randomCard: @Composable (Modifier) -> Unit = { cardModifier ->
+                    val randomInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = cardModifier
+                            .heightIn(min = 72.dp)
+                            .pressScale(randomInteraction)
+                            .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
+                            .background(PinkGoldBrush)
+                            .clickable(
+                                interactionSource = randomInteraction, indication = null,
+                                enabled = !randomLoading
+                            ) { onRandom() }
+                            .padding(FoliaTokens.Space16),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (randomLoading) {
+                            CircularProgressIndicator(
+                                color = OnGradient, strokeWidth = 2.dp,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.Shuffle, contentDescription = "随机听歌",
+                                tint = OnGradient, modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(FoliaTokens.Space12))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (randomLoading) "正在找歌…" else "随机听歌",
+                                color = OnGradient, fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp, lineHeight = 24.sp
+                            )
+                            Text(
+                                "不用选，点开就听",
+                                color = OnGradient, fontSize = 13.sp, lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+                val exploreCard: @Composable (Modifier) -> Unit = { cardModifier ->
+                    val exploreInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = cardModifier
+                            .heightIn(min = 72.dp)
+                            .pressScale(exploreInteraction)
+                            .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
+                            .background(BgCard)
+                            .clickable(
+                                interactionSource = exploreInteraction, indication = null
+                            ) { onHotChart() }
+                            .padding(FoliaTokens.Space16),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Filled.Whatshot, contentDescription = "主题探索",
+                            tint = GoldAccent, modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(FoliaTokens.Space12))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "主题探索", color = TextPrimary, fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp, lineHeight = 24.sp
+                            )
+                            Text(
+                                "按搜索结果整理，非排行榜", color = TextMuted,
+                                fontSize = 13.sp, lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+                if (LocalDensity.current.fontScale >= 1.3f) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+                        verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
+                    ) {
+                        randomCard(Modifier.fillMaxWidth())
+                        exploreCard(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+                        horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
+                    ) {
+                        randomCard(Modifier.weight(1f))
+                        exploreCard(Modifier.weight(1f))
                     }
                 }
                 Spacer(Modifier.height(FoliaTokens.Space16))
             }
 
-            // Existing entries only, as large anti-mis-tap cards. Solid
-            // surfaces: random is the gradient only when no import card shows.
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
-                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
-            ) {
-                val randomInteraction = remember { MutableInteractionSource() }
-                Row(
-                    modifier = Modifier.weight(1f)
-                        .heightIn(min = 72.dp)
-                        .pressScale(randomInteraction)
-                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
-                        .background(if (hasEnabledSource) PinkGoldBrush else androidx.compose.ui.graphics.SolidColor(BgCard))
-                        .clickable(
-                            interactionSource = randomInteraction, indication = null,
-                            enabled = !randomLoading
-                        ) { onRandom() }
-                        .padding(FoliaTokens.Space16),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val onRandom = if (hasEnabledSource) OnGradient else TextPrimary
-                    if (randomLoading) {
-                        CircularProgressIndicator(
-                            color = onRandom, strokeWidth = 2.dp,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.Shuffle, contentDescription = "随机听歌",
-                            tint = if (hasEnabledSource) OnGradient else PinkAccent,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(FoliaTokens.Space12))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (randomLoading) "正在找歌…" else "随机听歌",
-                            color = onRandom, fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp, lineHeight = 24.sp, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            "不用选，点开就听",
-                            color = if (hasEnabledSource) OnGradient else TextMuted,
-                            fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                val exploreInteraction = remember { MutableInteractionSource() }
-                Row(
-                    modifier = Modifier.weight(1f)
-                        .heightIn(min = 72.dp)
-                        .pressScale(exploreInteraction)
-                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
-                        .background(BgCard)
-                        .clickable(interactionSource = exploreInteraction, indication = null) { onHotChart() }
-                        .padding(FoliaTokens.Space16),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Filled.Whatshot, contentDescription = "主题探索",
-                        tint = GoldAccent, modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(Modifier.width(FoliaTokens.Space12))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "主题探索", color = TextPrimary, fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp, lineHeight = 24.sp, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            "按主题整理，非排行榜", color = TextMuted,
-                            fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(FoliaTokens.Space16))
-
-            // Shortcut cards (existing entries, larger touch area)
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
-                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
-            ) {
+            // Shortcut cards; stacked full-width at large font so the
+            // three labels/counts never squeeze or truncate.
+            val shortcutCards: @Composable (Modifier) -> Unit = { cardModifier ->
                 ShortcutCard(
-                    icon = Icons.Filled.Favorite, title = "我喜欢", count = favoritesCount,
-                    modifier = Modifier.weight(1f)
+                    icon = Icons.Filled.Favorite, title = "我喜欢",
+                    count = favoritesCount, unit = "首", modifier = cardModifier
                 ) { onShortcut(LibrarySegment.FAVORITES) }
                 ShortcutCard(
-                    icon = Icons.Filled.History, title = "最近播放", count = historyCount,
-                    modifier = Modifier.weight(1f)
+                    icon = Icons.Filled.History, title = "最近播放",
+                    count = historyCount, unit = "首", modifier = cardModifier
                 ) { onShortcut(LibrarySegment.HISTORY) }
                 ShortcutCard(
-                    icon = Icons.Filled.LibraryMusic, title = "我的歌单", count = playlistsCount,
-                    modifier = Modifier.weight(1f)
+                    icon = Icons.Filled.LibraryMusic, title = "我的歌单",
+                    count = playlistsCount, unit = "个", modifier = cardModifier
                 ) { onShortcut(LibrarySegment.PLAYLISTS) }
+            }
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+                    verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
+                ) { shortcutCards(Modifier.fillMaxWidth()) }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+                    horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
+                ) { shortcutCards(Modifier.weight(1f)) }
             }
 
             SectionTitle("为你推荐")
@@ -908,6 +972,7 @@ private fun HomeScreen(
                 song = song,
                 isFavorite = song.uniqueKey in favoriteKeys,
                 isCurrent = song.uniqueKey == currentKey,
+                isPlaying = currentIsPlaying,
                 onClick = { onPlay(song, recommended) },
                 onToggleFavorite = { onToggleFavorite(song) }
             )
@@ -921,6 +986,7 @@ private fun ShortcutCard(
     icon: ImageVector,
     title: String,
     count: Int,
+    unit: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -938,12 +1004,10 @@ private fun ShortcutCard(
         Spacer(Modifier.height(FoliaTokens.Space8))
         Text(
             title, color = TextPrimary, fontWeight = FontWeight.Bold,
-            fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            fontSize = 15.sp, lineHeight = 20.sp
         )
         Text(
-            "$count 首", color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis
+            "$count $unit", color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp
         )
     }
 }
@@ -965,6 +1029,9 @@ private fun HotChartScreen(
     loading: Boolean,
     favoriteKeys: Set<String>,
     currentKey: String?,
+    currentIsPlaying: Boolean,
+    hasEnabledSource: Boolean,
+    onGoSources: () -> Unit,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
     onPlay: (Song, List<Song>) -> Unit,
@@ -983,13 +1050,12 @@ private fun HotChartScreen(
             Column(Modifier.weight(1f)) {
                 Text(
                     "主题探索", color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    fontWeight = FontWeight.Bold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     "按搜索结果整理，非排行榜", color = TextMuted,
-                    fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontSize = 13.sp, lineHeight = 18.sp
                 )
             }
             IconButton(
@@ -1012,23 +1078,32 @@ private fun HotChartScreen(
             }
         } else if (songs.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyState(
-                    "主题探索暂时没有歌",
-                    message = "先导入并启用音源，或检查网络后重试",
-                    actionLabel = "重试",
-                    onAction = onRefresh
-                )
+                // Retry only when it can succeed: with no enabled source
+                // the accurate action is importing one, not refreshing.
+                if (hasEnabledSource) {
+                    EmptyState(
+                        "主题探索暂时没有歌",
+                        message = "检查网络后重试",
+                        actionLabel = "重试",
+                        onAction = onRefresh
+                    )
+                } else {
+                    EmptyState(
+                        "还没有启用的音源",
+                        message = ONBOARDING_STEPS,
+                        actionLabel = "去导入音源",
+                        onAction = onGoSources
+                    )
+                }
             }
         } else {
-            Row(
-                Modifier.fillMaxWidth().padding(
+            AdaptivePairedButtons(
+                primaryText = "全部播放", onPrimary = onPlayAll,
+                secondaryText = "随机播放", onSecondary = onShuffle,
+                modifier = Modifier.fillMaxWidth().padding(
                     horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8
-                ),
-                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
-            ) {
-                GradientButton("全部播放", Modifier.weight(1f)) { onPlayAll() }
-                SecondaryButton("随机播放", Modifier.weight(1f)) { onShuffle() }
-            }
+                )
+            )
             LazyColumn(Modifier.fillMaxSize()) {
                 // No rank numbers: this is themed exploration, not a chart.
                 items(songs, key = { it.uniqueKey }) { song ->
@@ -1036,6 +1111,7 @@ private fun HotChartScreen(
                         song = song,
                         isFavorite = song.uniqueKey in favoriteKeys,
                         isCurrent = song.uniqueKey == currentKey,
+                        isPlaying = currentIsPlaying,
                         onClick = { onPlay(song, songs) },
                         onToggleFavorite = { onToggleFavorite(song) }
                     )
@@ -1059,9 +1135,14 @@ private fun SearchScreen(
     results: List<Song>,
     searching: Boolean,
     notice: String?,
+    noticeKind: SearchNoticeKind?,
     suggestion: String?,
+    resultsStale: Boolean,
     favoriteKeys: Set<String>,
     currentKey: String?,
+    currentIsPlaying: Boolean,
+    hasEnabledSource: Boolean,
+    onGoSources: () -> Unit,
     onSearch: (String?) -> Unit,
     onPlay: (Song) -> Unit,
     onToggleFavorite: (Song) -> Unit
@@ -1069,20 +1150,16 @@ private fun SearchScreen(
     Column(Modifier.fillMaxSize()) {
         Text(
             "搜索", color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
-            fontWeight = FontWeight.Bold, maxLines = 1,
+            fontWeight = FontWeight.Bold, maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
                 start = FoliaTokens.ScreenEdge, end = FoliaTokens.ScreenEdge,
                 top = FoliaTokens.Space20
             )
         )
-        // Capsule search bar. Adaptive min size (not fixed): with the 1.15
-        // fontScale cap kept for Huawei, the button grows instead of clipping.
-        Row(
-            Modifier.fillMaxWidth().padding(
-                horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space16
-            ),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // Capsule search bar; at large font the search button stacks
+        // full-width below the field instead of squeezing it.
+        val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
             OutlinedTextField(
                 value = keyword,
                 onValueChange = onKeywordChange,
@@ -1093,16 +1170,48 @@ private fun SearchScreen(
                 colors = textFieldColors(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch(null) }),
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+                modifier = fieldModifier.heightIn(min = 56.dp)
             )
-            Spacer(Modifier.width(FoliaTokens.Space12))
-            GradientButton(
-                if (searching) "搜索中" else "搜索",
-                Modifier.widthIn(min = 76.dp).heightIn(min = 56.dp)
-            ) { if (!searching) onSearch(null) }
+        }
+        val searchButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+            // With no enabled source the gradient belongs to the import
+            // action below; search stays secondary until it can succeed.
+            if (hasEnabledSource) {
+                GradientButton(
+                    if (searching) "搜索中" else "搜索",
+                    buttonModifier.heightIn(min = 56.dp)
+                ) { if (!searching) onSearch(null) }
+            } else {
+                SecondaryButton(
+                    if (searching) "搜索中" else "搜索",
+                    buttonModifier.heightIn(min = 56.dp)
+                ) { if (!searching) onSearch(null) }
+            }
+        }
+        if (LocalDensity.current.fontScale >= 1.3f) {
+            Column(
+                Modifier.fillMaxWidth().padding(
+                    horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space16
+                ),
+                verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
+            ) {
+                searchField(Modifier.fillMaxWidth())
+                searchButton(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(
+                    horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space16
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                searchField(Modifier.weight(1f))
+                Spacer(Modifier.width(FoliaTokens.Space12))
+                searchButton(Modifier.widthIn(min = 76.dp))
+            }
         }
 
-        // Generic channel chips only — no platform brands in UI.
+        // Only implemented channels (PLATFORMS = wy/kw); generic labels, no brands.
         Row(
             Modifier
                 .fillMaxWidth()
@@ -1134,14 +1243,35 @@ private fun SearchScreen(
                         lineHeight = 20.sp, modifier = Modifier.weight(1f)
                     )
                 }
-                Spacer(Modifier.height(FoliaTokens.Space12))
-                Row(horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)) {
-                    SecondaryButton("重试", Modifier.weight(1f)) { onSearch(null) }
-                    if (!suggestion.isNullOrBlank()) {
-                        SecondaryButton("搜「$suggestion」", Modifier.weight(1f)) {
-                            onSearch(suggestion)
+                // One accurate next action per state; retry only when
+                // the request itself failed and can succeed on a re-try.
+                when (noticeKind) {
+                    SearchNoticeKind.FAILED -> {
+                        Spacer(Modifier.height(FoliaTokens.Space12))
+                        if (!suggestion.isNullOrBlank()) {
+                            AdaptivePairedButtons(
+                                primaryText = "重试", onPrimary = { onSearch(null) },
+                                primaryGradient = false,
+                                secondaryText = "搜「$suggestion」",
+                                onSecondary = { onSearch(suggestion) }
+                            )
+                        } else {
+                            SecondaryButton("重试", Modifier.fillMaxWidth()) { onSearch(null) }
                         }
                     }
+                    SearchNoticeKind.NO_SOURCE -> {
+                        Spacer(Modifier.height(FoliaTokens.Space12))
+                        GradientButton("去导入音源", Modifier.fillMaxWidth()) { onGoSources() }
+                    }
+                    SearchNoticeKind.NO_MATCH -> {
+                        if (!suggestion.isNullOrBlank()) {
+                            Spacer(Modifier.height(FoliaTokens.Space12))
+                            SecondaryButton(
+                                "搜「$suggestion」", Modifier.fillMaxWidth()
+                            ) { onSearch(suggestion) }
+                        }
+                    }
+                    else -> Unit // EMPTY_INPUT: the field above is the action
                 }
             }
         } else if (suggestion != null && results.isNotEmpty() && !searching) {
@@ -1154,7 +1284,15 @@ private fun SearchScreen(
             )
         }
 
-        if (results.isEmpty() && !searching && notice == null) {
+        if (results.isEmpty() && !searching && notice == null && !hasEnabledSource) {
+            EmptyState(
+                "还没有启用的音源",
+                message = ONBOARDING_STEPS,
+                actionLabel = "去导入音源",
+                onAction = onGoSources
+            )
+        }
+        if (results.isEmpty() && !searching && notice == null && hasEnabledSource) {
             SectionTitle("热门搜索")
             Row(
                 Modifier
@@ -1164,7 +1302,7 @@ private fun SearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
             ) {
                 HOT_KEYWORDS.forEach { hot ->
-                    Chip(label = hot, selected = false) { onSearch(hot) }
+                    Chip(label = hot, selected = false, isSelection = false) { onSearch(hot) }
                 }
             }
             EmptyState(
@@ -1187,12 +1325,23 @@ private fun SearchScreen(
             }
         }
 
+        if (resultsStale && results.isNotEmpty() && !searching) {
+            Text(
+                "上次结果",
+                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(
+                    horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8
+                )
+            )
+        }
         LazyColumn(Modifier.fillMaxSize()) {
             items(results, key = { it.uniqueKey }) { song ->
                 SongRow(
                     song = song,
                     isFavorite = song.uniqueKey in favoriteKeys,
                     isCurrent = song.uniqueKey == currentKey,
+                    isPlaying = currentIsPlaying,
                     onClick = { onPlay(song) },
                     onToggleFavorite = { onToggleFavorite(song) }
                 )
@@ -1202,16 +1351,31 @@ private fun SearchScreen(
 }
 
 @Composable
-private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun Chip(
+    label: String,
+    selected: Boolean,
+    // Single-choice chips expose selected state + radio role; plain
+    // action chips (hot keywords) stay ordinary buttons.
+    isSelection: Boolean = true,
+    onClick: () -> Unit
+) {
     val interaction = remember { MutableInteractionSource() }
+    val base = Modifier
+        .heightIn(min = FoliaTokens.TouchMin)
+        .pressScale(interaction)
+        .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
+        .background(if (selected) PinkAccent else BgCardLight)
     Box(
-        modifier = Modifier
-            .heightIn(min = FoliaTokens.TouchMin)
-            .pressScale(interaction)
-            .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
-            .background(if (selected) PinkAccent else BgCardLight)
-            .clickable(interactionSource = interaction, indication = null) { onClick() }
-            .padding(horizontal = FoliaTokens.Space16, vertical = FoliaTokens.Space8),
+        modifier = (if (isSelection) {
+            base.selectable(
+                selected = selected,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.RadioButton
+            ) { onClick() }
+        } else {
+            base.clickable(interactionSource = interaction, indication = null) { onClick() }
+        }).padding(horizontal = FoliaTokens.Space16, vertical = FoliaTokens.Space8),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1219,9 +1383,7 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             color = if (selected) OnGradient else TextPrimary,
             fontSize = 14.sp,
             lineHeight = 20.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -1250,35 +1412,32 @@ private fun SourcesScreen(
             Column(Modifier.weight(1f)) {
                 Text(
                     "音源", color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
-                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    fontWeight = FontWeight.Bold, maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    if (sources.isEmpty()) "导入后自动检测，检测通过就能搜歌"
+                    if (sources.isEmpty()) ONBOARDING_STEPS
                     else "已导入 ${sources.size} 个 · 启用 ${sources.count { it.enabled }} 个",
-                    color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
                 )
             }
             if (importing) CircularProgressIndicator(color = PinkAccent, modifier = Modifier.size(24.dp))
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
-            horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
-        ) {
-            GradientButton("导入文件", Modifier.weight(1f)) { onImportFile() }
-            SecondaryButton("粘贴链接/代码", Modifier.weight(1f)) { onImportLink() }
-        }
+        AdaptivePairedButtons(
+            primaryText = "导入文件", onPrimary = onImportFile,
+            secondaryText = "粘贴链接/代码", onSecondary = onImportLink,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge)
+        )
         Spacer(Modifier.height(FoliaTokens.Space12))
 
         if (sources.isEmpty()) {
             EmptyState(
                 "带上你自己的音乐",
-                message = "1 导入你信任的 LX 脚本　2 自动检测　3 搜歌播放"
+                message = "$ONBOARDING_STEPS\n只导入你信任的脚本"
             )
         } else if (sources.none { it.enabled }) {
             Text(
-                "音源都已停用，打开开关或重新检测后即可搜歌。设置仍保存在本机。",
+                "音源都已停用，打开开关启用后即可搜歌。设置仍保存在本机。",
                 color = GoldAccent, fontSize = 14.sp, lineHeight = 20.sp,
                 modifier = Modifier.padding(
                     horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8
@@ -1313,13 +1472,12 @@ private fun SourcesScreen(
                                     plugin.author.takeIf { it.isNotBlank() },
                                     // Count only — no channel/brand list.
                                     if (plugin.lxPlatforms.isNotEmpty())
-                                        "可用渠道 ${plugin.lxPlatforms.size} 个" else "尚未检测",
-                                    "声明域名 ${plugin.approvedDomains.size} 个",
+                                        "识别到 ${plugin.lxPlatforms.size} 个渠道" else "尚未识别渠道",
+                                    "脚本声明访问 ${plugin.approvedDomains.size} 个域名",
                                     rate?.let { "成功率 ${(it * 100).toInt()}%" } ?: "暂无播放记录",
                                     if (plugin.enabled) "已启用" else "已停用"
                                 ).joinToString(" · "),
-                                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
-                                maxLines = 3, overflow = TextOverflow.Ellipsis
+                                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp
                             )
                         }
                         Spacer(Modifier.width(FoliaTokens.Space8))
@@ -1370,6 +1528,7 @@ private fun LibraryScreen(
     playlists: List<Playlist>,
     favoriteKeys: Set<String>,
     currentKey: String?,
+    currentIsPlaying: Boolean,
     onPlay: (Song, List<Song>) -> Unit,
     onToggleFavorite: (Song) -> Unit,
     onSavePlaylists: (List<Playlist>) -> Unit,
@@ -1384,7 +1543,7 @@ private fun LibraryScreen(
         Text(
             "我的音乐",
             color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
-            fontWeight = FontWeight.Bold, maxLines = 1,
+            fontWeight = FontWeight.Bold, maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(
                 start = FoliaTokens.ScreenEdge, end = FoliaTokens.ScreenEdge,
@@ -1392,7 +1551,9 @@ private fun LibraryScreen(
             )
         )
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+            Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = FoliaTokens.ScreenEdge),
             horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
         ) {
             LibrarySegment.values().forEach { seg ->
@@ -1413,6 +1574,7 @@ private fun LibraryScreen(
                             song = song,
                             isFavorite = true,
                             isCurrent = song.uniqueKey == currentKey,
+                            isPlaying = currentIsPlaying,
                             onClick = { onPlay(song, favorites) },
                             onToggleFavorite = { onToggleFavorite(song) }
                         )
@@ -1430,6 +1592,7 @@ private fun LibraryScreen(
                             song = song,
                             isFavorite = song.uniqueKey in favoriteKeys,
                             isCurrent = song.uniqueKey == currentKey,
+                            isPlaying = currentIsPlaying,
                             onClick = { onPlay(song, history) },
                             onToggleFavorite = { onToggleFavorite(song) }
                         )
@@ -1437,15 +1600,13 @@ private fun LibraryScreen(
                 }
             }
             LibrarySegment.PLAYLISTS -> {
-                Row(
-                    Modifier.fillMaxWidth().padding(
+                AdaptivePairedButtons(
+                    primaryText = "新建歌单", onPrimary = { showCreateDialog = true },
+                    secondaryText = "导入歌单", onSecondary = { showImportDialog = true },
+                    modifier = Modifier.fillMaxWidth().padding(
                         horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space4
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
-                ) {
-                    GradientButton("新建歌单", Modifier.weight(1f)) { showCreateDialog = true }
-                    SecondaryButton("导入歌单", Modifier.weight(1f)) { showImportDialog = true }
-                }
+                    )
+                )
                 if (playlists.isEmpty()) EmptyState(
                     "把第一首歌放进来",
                     message = "新建一个歌单，或导入已有歌单"
@@ -1624,12 +1785,15 @@ private fun LibraryScreen(
                 if (playlist.songs.isEmpty()) {
                     EmptyState("歌单是空的", message = "把第一首歌放进来")
                 } else {
-                    LazyColumn(Modifier.height(360.dp)) {
+                    // Content-height up to a cap; rows grow with font scale
+                    // and the last song stays reachable by scrolling.
+                    LazyColumn(Modifier.heightIn(max = 480.dp)) {
                         items(playlist.songs, key = { it.uniqueKey }) { song ->
                             SongRow(
                                 song = song,
                                 isFavorite = song.uniqueKey in favoriteKeys,
                                 isCurrent = song.uniqueKey == currentKey,
+                                isPlaying = currentIsPlaying,
                                 onClick = { onPlay(song, playlist.songs) },
                                 onToggleFavorite = { onToggleFavorite(song) }
                             )
@@ -1692,11 +1856,11 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
                 Text(
                     current.title, color = TextPrimary, fontSize = 16.sp,
                     lineHeight = 24.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     current.artist, color = TextMuted, fontSize = 14.sp,
-                    lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
             }
             // Solid accent (not a second gradient over the page beneath).

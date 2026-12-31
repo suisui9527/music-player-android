@@ -9,6 +9,12 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <!-- 与 FoliaTokens 对齐，避免窗口/系统控件回落到旧粉与旧底色 -->
+        <item name="android:colorPrimary">@color/accent_pink</item>
+        <item name="android:colorAccent">@color/accent_pink</item>
+        <item name="android:colorBackground">@color/bg_dark</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
     </style>
 
 </resources>

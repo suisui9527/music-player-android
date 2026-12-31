@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -19,9 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,8 +63,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -152,21 +160,27 @@ fun PlayerScreen(
     }
 
     var dragTotalY by remember { mutableFloatStateOf(0f) }
+    // Density-independent 60dp swipe threshold (was a raw 140px, which
+    // meant 70dp on 2x screens and 35dp on 4x).
+    val swipeThresholdPx = with(LocalDensity.current) { 60.dp.toPx() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(BgDark)
-            .pointerInput(current.uniqueKey) {
+            .pointerInput(current.uniqueKey, showLyrics) {
+                // In lyrics view vertical drags scroll the lyrics; the
+                // swipe-to-change-track gesture lives on the disc view.
+                if (showLyrics) return@pointerInput
                 detectDragGestures(
                     onDragStart = { dragTotalY = 0f },
                     onDragEnd = {
                         when {
-                            dragTotalY < -140f -> {
+                            dragTotalY < -swipeThresholdPx -> {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 controller.next()
                             }
-                            dragTotalY > 140f -> {
+                            dragTotalY > swipeThresholdPx -> {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 controller.previous()
                             }
@@ -231,20 +245,22 @@ fun PlayerScreen(
                 .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: close + theme chips + quality.
-            // Compact single-line layout sized for 360dp screens: fixed
-            // 40dp close button, three equal-weight theme chips, short
-            // quality label (320K / FLAC / 128K; full name in the menu).
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
-            ) {
-                IconButton(onClick = onClose, modifier = Modifier.size(FoliaTokens.TouchMin)) {
+            // Top bar: close + theme chips + quality. One row at normal
+            // font; at large font the theme chips move to their own row
+            // so nothing squeezes or truncates.
+            val closeButton: @Composable () -> Unit = {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(FoliaTokens.TouchMin)
+                        .clip(CircleShape)
+                        .background(FoliaTokens.Canvas.copy(alpha = 0.55f))
+                ) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起", tint = TextPrimary)
                 }
+            }
+            val themeChips: @Composable (Modifier) -> Unit = { chipsModifier ->
                 Row(
-                    Modifier.weight(1f),
+                    chipsModifier,
                     horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
                 ) {
                     PlayerTheme.values().forEach { t ->
@@ -259,7 +275,12 @@ fun PlayerScreen(
                                 // Solid selected state; gradient is saved for
                                 // the play key / cover ambience only.
                                 .background(if (selected) PinkAccent else BgCardLight)
-                                .clickable(interactionSource = chipInteraction, indication = null) { theme = t }
+                                .selectable(
+                                    selected = selected,
+                                    interactionSource = chipInteraction,
+                                    indication = null,
+                                    role = Role.RadioButton
+                                ) { theme = t }
                                 .padding(horizontal = FoliaTokens.Space4, vertical = FoliaTokens.Space8),
                             contentAlignment = Alignment.Center
                         ) {
@@ -269,12 +290,15 @@ fun PlayerScreen(
                                 fontSize = 14.sp,
                                 lineHeight = 20.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
+            }
+            val qualityButton: @Composable () -> Unit = {
                 Box {
                     Text(
                         shortQualityLabel(quality),
@@ -282,7 +306,7 @@ fun PlayerScreen(
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .heightIn(min = FoliaTokens.TouchMin)
@@ -302,6 +326,30 @@ fun PlayerScreen(
                             )
                         }
                     }
+                }
+            }
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        closeButton()
+                        qualityButton()
+                    }
+                    Spacer(Modifier.height(FoliaTokens.Space8))
+                    themeChips(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
+                ) {
+                    closeButton()
+                    themeChips(Modifier.weight(1f))
+                    qualityButton()
                 }
             }
 
@@ -378,158 +426,180 @@ fun PlayerScreen(
                             Spacer(Modifier.height(FoliaTokens.Space12))
                             Text(
                                 if (loading) "正在为你准备播放，失败会自动换源重试…"
-                                else "上滑下一首 · 下滑上一首 · 点按看歌词",
-                                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
-                                textAlign = TextAlign.Center, maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                // previous(): >3s in restarts this track,
+                                // otherwise goes to the previous track.
+                                else "上滑下一首 · 下滑上一首（播放超过 3 秒则回到开头）· 点按看歌词",
+                                color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
+                                    .background(FoliaTokens.Canvas.copy(alpha = 0.65f))
+                                    .padding(
+                                        horizontal = FoliaTokens.Space12,
+                                        vertical = FoliaTokens.Space4
+                                    )
                             )
                         }
                     }
                 }
             }
 
-            // Title / artist / favorite
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        current.title,
-                        color = TextPrimary,
-                        fontSize = 22.sp,
-                        lineHeight = 30.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        listOf(current.artist, current.album).filter { it.isNotBlank() }
-                            .joinToString(" · "),
-                        color = TextMuted,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            // Bottom controls sit on a dark scrim over cover-derived
+            // backgrounds: 80% canvas keeps secondary text >=4.5:1 even
+            // on a white cover. Minimal theme is already solid canvas.
+            Column(
+                modifier = if (theme != PlayerTheme.MINIMAL) {
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
+                        .background(FoliaTokens.Canvas.copy(alpha = 0.80f))
+                        .padding(FoliaTokens.Space16)
+                } else {
+                    Modifier.fillMaxWidth()
                 }
-                FavoriteButton(
-                    isFavorite = isFavorite,
-                    onToggle = { onToggleFavorite(current) },
-                    iconSize = 28.dp
-                )
-            }
-
-            // Progress
-            var scrubbing by remember { mutableStateOf<Float?>(null) }
-            val progress = when {
-                scrubbing != null -> scrubbing!!
-                durationMs > 0 -> (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                else -> 0f
-            }
-            Slider(
-                value = progress,
-                onValueChange = { scrubbing = it },
-                onValueChangeFinished = {
-                    val target = scrubbing
-                    scrubbing = null
-                    if (target != null && durationMs > 0) {
-                        controller.seekTo((target * durationMs).toLong())
-                    }
-                },
-                colors = SliderDefaults.colors(
-                    thumbColor = GoldAccent,
-                    activeTrackColor = PinkAccent,
-                    inactiveTrackColor = BgCardLight
-                ),
-                modifier = Modifier.fillMaxWidth().heightIn(min = FoliaTokens.TouchMin)
-            )
-            Row(Modifier.fillMaxWidth()) {
-                Text(
-                    formatMs(if (scrubbing != null && durationMs > 0) (scrubbing!! * durationMs).toLong() else positionMs),
-                    color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum")
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    formatMs(durationMs), color = TextMuted, fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    style = TextStyle(fontFeatureSettings = "tnum")
-                )
-            }
-
-            Spacer(Modifier.height(FoliaTokens.Space8))
-
-            // Transport: 64dp gradient play key (32dp glyph, dark on
-            // gradient), every other target >=48dp (§2.2/2.4).
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(
-                    onClick = { controller.toggleShuffle() },
-                    modifier = Modifier.size(FoliaTokens.TouchMin)
-                ) {
-                    Icon(
-                        Icons.Filled.Shuffle,
-                        contentDescription = if (shuffle) "随机播放开" else "随机播放关",
-                        tint = if (shuffle) GoldAccent else TextMuted,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { controller.previous() },
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Icon(
-                        Icons.Filled.SkipPrevious,
-                        contentDescription = "上一首",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-                val playInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .pressScale(playInteraction)
-                        .clip(CircleShape)
-                        .background(PinkGoldBrush)
-                        .clickable(interactionSource = playInteraction, indication = null) {
-                            controller.togglePlayPause()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (loading) {
-                        CircularProgressIndicator(color = OnGradient, modifier = Modifier.size(30.dp))
-                    } else {
-                        Icon(
-                            if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "播放",
-                            tint = OnGradient,
-                            modifier = Modifier.size(32.dp)
+                // Title / artist / favorite
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            current.title,
+                            color = TextPrimary,
+                            fontSize = 22.sp,
+                            lineHeight = 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            listOf(current.artist, current.album).filter { it.isNotBlank() }
+                                .joinToString(" · "),
+                            color = TextMuted,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-                IconButton(
-                    onClick = { controller.next() },
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Icon(
-                        Icons.Filled.SkipNext,
-                        contentDescription = "下一首",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(36.dp)
+                    FavoriteButton(
+                        isFavorite = isFavorite,
+                        onToggle = { onToggleFavorite(current) },
+                        iconSize = 28.dp
                     )
                 }
-                IconButton(
-                    onClick = { controller.toggleRepeatOne() },
-                    modifier = Modifier.size(FoliaTokens.TouchMin)
-                ) {
-                    Icon(
-                        if (repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        contentDescription = if (repeatOne) "单曲循环开" else "单曲循环关",
-                        tint = if (repeatOne) GoldAccent else TextMuted,
-                        modifier = Modifier.size(24.dp)
+
+                // Progress
+                var scrubbing by remember { mutableStateOf<Float?>(null) }
+                val progress = when {
+                    scrubbing != null -> scrubbing!!
+                    durationMs > 0 -> (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+                Slider(
+                    value = progress,
+                    onValueChange = { scrubbing = it },
+                    onValueChangeFinished = {
+                        val target = scrubbing
+                        scrubbing = null
+                        if (target != null && durationMs > 0) {
+                            controller.seekTo((target * durationMs).toLong())
+                        }
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = GoldAccent,
+                        activeTrackColor = PinkAccent,
+                        inactiveTrackColor = BgCardLight
+                    ),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = FoliaTokens.TouchMin)
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        formatMs(if (scrubbing != null && durationMs > 0) (scrubbing!! * durationMs).toLong() else positionMs),
+                        color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
                     )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        formatMs(durationMs), color = TextMuted, fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+
+                Spacer(Modifier.height(FoliaTokens.Space8))
+
+                // Transport: 64dp gradient play key (32dp glyph, dark on
+                // gradient), every other target >=48dp (§2.2/2.4).
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = { controller.toggleShuffle() },
+                        modifier = Modifier.size(FoliaTokens.TouchMin)
+                    ) {
+                        Icon(
+                            Icons.Filled.Shuffle,
+                            contentDescription = if (shuffle) "随机播放开" else "随机播放关",
+                            tint = if (shuffle) GoldAccent else TextMuted,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { controller.previous() },
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipPrevious,
+                            contentDescription = "上一首",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                    val playInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .pressScale(playInteraction)
+                            .clip(CircleShape)
+                            .background(PinkGoldBrush)
+                            .clickable(interactionSource = playInteraction, indication = null) {
+                                controller.togglePlayPause()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (loading) {
+                            CircularProgressIndicator(color = OnGradient, modifier = Modifier.size(30.dp))
+                        } else {
+                            Icon(
+                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "暂停" else "播放",
+                                tint = OnGradient,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { controller.next() },
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.SkipNext,
+                            contentDescription = "下一首",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { controller.toggleRepeatOne() },
+                        modifier = Modifier.size(FoliaTokens.TouchMin)
+                    ) {
+                        Icon(
+                            if (repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                            contentDescription = if (repeatOne) "单曲循环开" else "单曲循环关",
+                            tint = if (repeatOne) GoldAccent else TextMuted,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(FoliaTokens.Space20))
@@ -563,59 +633,88 @@ private fun LyricsView(
         return
     }
     val posSec = positionMs / 1000.0
+    // -1 before the first timestamp: during the intro no line is current,
+    // so the first line must not light up early.
     val currentIndex = remember(lines, positionMs) {
-        var idx = 0
+        var idx = -1
         for (i in lines.indices) {
             if (lines[i].timeSec <= posSec) idx = i else break
         }
         idx
     }
-    val listState = rememberLazyListState()
-    LaunchedEffect(currentIndex) {
-        if (currentIndex > 2) {
-            runCatching { listState.animateScrollToItem(currentIndex - 2) }
-        } else {
-            runCatching { listState.animateScrollToItem(0) }
-        }
-    }
-    // Current 26/38 semibold, neighbours 18/28 solid secondary (no stacked
-    // alpha), left-aligned so long lines wrap readably (§2.2). The gold dot
-    // marks the current line; no extra gradient on this screen.
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = FoliaTokens.Space4),
-        verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space16)
+    // Measured-height centering: every line reports its real top/height
+    // (wrapped multi-line lines included) and the viewport its real
+    // height, then we scroll so the current line's centre sits at the
+    // viewport centre. Half-viewport spacers let first/last lines centre
+    // too. No fixed line-height arithmetic, so large fonts stay centred.
+    val scrollState = rememberScrollState()
+    var viewportHeightPx by remember { mutableStateOf(0) }
+    val itemTopsPx = remember(lines) { mutableStateMapOf<Int, Int>() }
+    val itemHeightsPx = remember(lines) { mutableStateMapOf<Int, Int>() }
+    val density = LocalDensity.current
+    LaunchedEffect(
+        currentIndex, viewportHeightPx,
+        itemTopsPx[currentIndex], itemHeightsPx[currentIndex]
     ) {
-        itemsIndexed(lines) { index, line ->
-            if (index == currentIndex) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.size(9.dp).clip(CircleShape).background(GoldAccent)
-                    )
-                    Spacer(Modifier.size(FoliaTokens.Space12))
+        if (viewportHeightPx <= 0) return@LaunchedEffect
+        if (currentIndex < 0) {
+            scrollState.animateScrollTo(0)
+            return@LaunchedEffect
+        }
+        val top = itemTopsPx[currentIndex] ?: return@LaunchedEffect
+        val height = itemHeightsPx[currentIndex] ?: return@LaunchedEffect
+        val target = (top + height / 2 - viewportHeightPx / 2)
+            .coerceIn(0, scrollState.maxValue)
+        scrollState.animateScrollTo(target)
+    }
+    Box(
+        Modifier.fillMaxSize().onSizeChanged { viewportHeightPx = it.height }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = FoliaTokens.Space4),
+            verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space16)
+        ) {
+            Spacer(Modifier.height(with(density) { (viewportHeightPx / 2).toDp() }))
+            lines.forEachIndexed { index, line ->
+                val measure = Modifier.onGloballyPositioned { coords ->
+                    itemTopsPx[index] = coords.positionInParent().y.toInt()
+                    itemHeightsPx[index] = coords.size.height
+                }
+                if (index == currentIndex) {
+                    Row(
+                        measure.fillMaxWidth()
+                            .semantics { stateDescription = "当前歌词" },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier.size(9.dp).clip(CircleShape).background(GoldAccent)
+                        )
+                        Spacer(Modifier.size(FoliaTokens.Space12))
+                        Text(
+                            line.text,
+                            color = TextPrimary,
+                            fontSize = 26.sp,
+                            lineHeight = 38.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
                     Text(
                         line.text,
-                        color = TextPrimary,
-                        fontSize = 26.sp,
-                        lineHeight = 38.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = TextMuted,
+                        fontSize = 18.sp,
+                        lineHeight = 28.sp,
                         textAlign = TextAlign.Start,
-                        modifier = Modifier.weight(1f)
+                        modifier = measure.fillMaxWidth().padding(start = 21.dp)
                     )
                 }
-            } else {
-                Text(
-                    line.text,
-                    color = TextMuted,
-                    fontSize = 18.sp,
-                    lineHeight = 28.sp,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth().padding(start = 21.dp)
-                )
             }
+            Spacer(Modifier.height(with(density) { (viewportHeightPx / 2).toDp() }))
         }
     }
 }

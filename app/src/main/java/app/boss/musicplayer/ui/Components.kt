@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,7 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +50,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -132,7 +137,12 @@ fun platformName(platform: String): String = when (platform.lowercase()) {
     else -> "渠道"
 }
 
-val PLATFORMS = listOf("kw", "kg", "tx", "wy", "mg")
+// Only channels with a real search implementation (PlatformSearch: wy, kw).
+// kg/tx/mg return empty lists there, so they must not be offered as chips.
+val PLATFORMS = listOf("wy", "kw")
+
+/** The one onboarding wording used on every surface (steps 1-3). */
+const val ONBOARDING_STEPS = "1 导入脚本　2 确认并启用　3 搜歌播放"
 
 fun formatDuration(sec: Int): String {
     if (sec <= 0) return "--:--"
@@ -250,7 +260,11 @@ fun FavoriteButton(
         animationSpec = tween(90, easing = FoliaTokens.EaseEnter),
         label = "favoritePop"
     )
-    IconButton(onClick = onToggle, modifier = modifier.size(FoliaTokens.TouchMin)) {
+    IconButton(
+        onClick = onToggle,
+        modifier = modifier.size(FoliaTokens.TouchMin)
+            .semantics { selected = isFavorite; stateDescription = if (isFavorite) "已收藏" else "未收藏" }
+    ) {
         Icon(
             if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
             contentDescription = if (isFavorite) "取消收藏" else "收藏",
@@ -265,14 +279,30 @@ fun SongRow(
     song: Song,
     isFavorite: Boolean,
     isCurrent: Boolean = false,
+    // Only meaningful with isCurrent: playing vs paused must look and
+    // read differently (a paused row is never announced as playing).
+    isPlaying: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val largeFont = LocalDensity.current.fontScale >= 1.3f
+    val statusLabel = when {
+        isCurrent && isPlaying -> "正在播放"
+        isCurrent -> "已暂停"
+        else -> null
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = FoliaTokens.SongRowMinHeight)
+            .background(
+                when {
+                    isCurrent && isPlaying -> FoliaTokens.Gold.copy(alpha = 0.10f)
+                    isCurrent -> FoliaTokens.Accent.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                }
+            )
             .pressScale(interaction)
             .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8),
@@ -288,23 +318,38 @@ fun SongRow(
                         .background(Color.Black.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center
                 ) {
+                    // Decorative: the status text/semantics below carry
+                    // playing vs paused for screen readers.
                     Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = "正在播放",
-                        tint = FoliaTokens.Gold
+                        if (isPlaying) Icons.Filled.GraphicEq else Icons.Filled.Pause,
+                        contentDescription = null,
+                        tint = if (isPlaying) FoliaTokens.Gold else FoliaTokens.Accent
                     )
                 }
             }
         }
         Spacer(Modifier.width(FoliaTokens.Space12))
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier.weight(1f).semantics(mergeDescendants = true) {
+                if (statusLabel != null) {
+                    contentDescription = listOf(song.title, song.artist, statusLabel)
+                        .filter { it.isNotBlank() }.joinToString("，")
+                    stateDescription = statusLabel
+                    selected = true
+                }
+            }
+        ) {
             Text(
                 song.title,
-                color = if (isCurrent) FoliaTokens.Gold else FoliaTokens.TextPrimary,
+                color = when {
+                    isCurrent && isPlaying -> FoliaTokens.Gold
+                    isCurrent -> FoliaTokens.Accent
+                    else -> FoliaTokens.TextPrimary
+                },
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
@@ -312,11 +357,22 @@ fun SongRow(
                 color = FoliaTokens.TextSecondary,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (statusLabel != null) {
+                Text(
+                    statusLabel,
+                    color = if (isPlaying) FoliaTokens.Gold else FoliaTokens.Accent,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
-        if (song.durationSec > 0) {
+        // At large font scales the duration yields its width to the title
+        // instead of squeezing it into truncation.
+        if (song.durationSec > 0 && !largeFont) {
             Spacer(Modifier.width(FoliaTokens.Space8))
             Text(
                 formatDuration(song.durationSec),
@@ -340,8 +396,6 @@ fun SectionTitle(title: String, modifier: Modifier = Modifier) {
         fontSize = 20.sp,
         lineHeight = 28.sp,
         fontWeight = FontWeight.SemiBold,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
         modifier = modifier.padding(
             start = FoliaTokens.ScreenEdge,
             end = FoliaTokens.ScreenEdge,
@@ -376,9 +430,7 @@ fun EmptyState(
                 fontSize = 18.sp,
                 lineHeight = 26.sp,
                 fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                textAlign = TextAlign.Center
             )
             if (!message.isNullOrBlank()) {
                 Spacer(Modifier.height(FoliaTokens.Space8))
@@ -387,9 +439,7 @@ fun EmptyState(
                     color = FoliaTokens.TextSecondary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    textAlign = TextAlign.Center
                 )
             }
             if (actionLabel != null && onAction != null) {
@@ -437,9 +487,7 @@ fun GradientButton(text: String, modifier: Modifier = Modifier, onClick: () -> U
             fontWeight = FontWeight.Bold,
             fontSize = 15.sp,
             lineHeight = 20.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -464,10 +512,48 @@ fun SecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> 
             fontWeight = FontWeight.Bold,
             fontSize = 15.sp,
             lineHeight = 20.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.Center
         )
+    }
+}
+
+/**
+ * Two actions side by side at normal font scale, stacked full-width at
+ * large font scale (>=1.3) so labels wrap/stack instead of truncating.
+ * Exactly one of the pair is the gradient primary unless [primaryGradient]
+ * is false (both secondary, e.g. search retry + suggestion).
+ */
+@Composable
+fun AdaptivePairedButtons(
+    primaryText: String,
+    onPrimary: () -> Unit,
+    modifier: Modifier = Modifier,
+    primaryGradient: Boolean = true,
+    secondaryText: String? = null,
+    onSecondary: (() -> Unit)? = null
+) {
+    val stack = LocalDensity.current.fontScale >= 1.3f
+    if (stack || secondaryText == null || onSecondary == null) {
+        Column(modifier) {
+            if (primaryGradient) {
+                GradientButton(primaryText, Modifier.fillMaxWidth()) { onPrimary() }
+            } else {
+                SecondaryButton(primaryText, Modifier.fillMaxWidth()) { onPrimary() }
+            }
+            if (secondaryText != null && onSecondary != null) {
+                Spacer(Modifier.height(FoliaTokens.Space12))
+                SecondaryButton(secondaryText, Modifier.fillMaxWidth()) { onSecondary() }
+            }
+        }
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)) {
+            if (primaryGradient) {
+                GradientButton(primaryText, Modifier.weight(1f)) { onPrimary() }
+            } else {
+                SecondaryButton(primaryText, Modifier.weight(1f)) { onPrimary() }
+            }
+            SecondaryButton(secondaryText, Modifier.weight(1f)) { onSecondary() }
+        }
     }
 }
 
