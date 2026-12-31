@@ -81,6 +81,14 @@ private enum class PlayerTheme(val label: String) {
     COLORFUL("炫彩"), ORIGINAL("原味"), MINIMAL("极简")
 }
 
+/** Short quality label for the top bar; full label stays in the menu. */
+private fun shortQualityLabel(q: String): String = when (q.lowercase()) {
+    "flac" -> "FLAC"
+    "320k" -> "320K"
+    "128k" -> "128K"
+    else -> q.uppercase()
+}
+
 @Composable
 fun PlayerScreen(
     controller: PlayerController,
@@ -215,23 +223,30 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar: close + theme chips + quality
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) {
+            // Top bar: close + theme chips + quality.
+            // Compact single-line layout sized for 360dp screens: fixed
+            // 40dp close button, three equal-weight theme chips, short
+            // quality label (320K / FLAC / 128K; full name in the menu).
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起", tint = TextPrimary)
                 }
                 Row(
                     Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PlayerTheme.values().forEach { t ->
                         val selected = t == theme
                         Box(
                             modifier = Modifier
-                                .padding(horizontal = 4.dp)
+                                .weight(1f)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
                                     if (selected) PinkGoldBrush
@@ -240,28 +255,33 @@ fun PlayerScreen(
                                     )
                                 )
                                 .clickable { theme = t }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 t.label,
                                 color = if (selected) Color(0xFF2A1220) else TextPrimary,
                                 fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
                 Box {
                     Text(
-                        controller.qualityLabel(quality),
+                        shortQualityLabel(quality),
                         color = GoldAccent,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.White.copy(alpha = 0.12f))
                             .clickable { qualityMenuOpen = true }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     )
                     DropdownMenu(expanded = qualityMenuOpen, onDismissRequest = { qualityMenuOpen = false }) {
                         listOf("flac", "320k", "128k").forEach { q ->
@@ -331,7 +351,11 @@ fun PlayerScreen(
                             }
                         }
                         Spacer(Modifier.height(14.dp))
-                        Text("上滑下一首 · 下滑上一首 · 点按看歌词", color = TextMuted, fontSize = 12.sp)
+                        Text(
+                            "上滑下一首 · 下滑上一首 · 点按看歌词",
+                            color = TextMuted, fontSize = 12.sp,
+                            maxLines = 1, softWrap = false
+                        )
                     }
                 }
             }

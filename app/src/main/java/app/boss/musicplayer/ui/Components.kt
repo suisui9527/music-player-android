@@ -109,7 +109,10 @@ fun PlatformTag(platform: String) {
             .background(PinkAccent.copy(alpha = 0.18f))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
-        Text(platformName(platform), color = PinkAccent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+        Text(
+            platformName(platform), color = PinkAccent, fontSize = 10.sp,
+            fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
+        )
     }
 }
 
@@ -166,7 +169,10 @@ fun SongRow(
             }
         }
         if (song.durationSec > 0) {
-            Text(formatDuration(song.durationSec), color = TextMuted, fontSize = 12.sp)
+            Text(
+                formatDuration(song.durationSec), color = TextMuted, fontSize = 12.sp,
+                maxLines = 1, softWrap = false
+            )
         }
         IconButton(onClick = onToggleFavorite) {
             Icon(
@@ -227,10 +233,13 @@ fun GradientButton(text: String, modifier: Modifier = Modifier, onClick: () -> U
             .clip(RoundedCornerShape(24.dp))
             .background(PinkGoldBrush)
             .clickable { onClick() }
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = Color(0xFF2A1220), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Text(
+            text, color = Color(0xFF2A1220), fontWeight = FontWeight.Bold,
+            fontSize = 14.sp, maxLines = 1, softWrap = false
+        )
     }
 }
 

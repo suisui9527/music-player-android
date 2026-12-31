@@ -765,7 +765,9 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
             label,
             color = if (selected) Color.White else TextPrimary,
             fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
