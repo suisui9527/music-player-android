@@ -1,0 +1,25 @@
+# Gradle / Android
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+*.hprof
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# 签名文件一律不进仓库
+*.jks
+*.keystore
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Kotlin
+.kotlin/

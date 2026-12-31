@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 ui/Components.kt 中的 BgDark / PinkAccent / GoldAccent 保持一致 -->
+    <color name="bg_dark">#FF121014</color>
+    <color name="launcher_bg">#FF121014</color>
+    <color name="accent_pink">#FFFF5C8A</color>
+</resources>
