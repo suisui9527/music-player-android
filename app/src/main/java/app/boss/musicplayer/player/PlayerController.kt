@@ -15,6 +15,8 @@ import app.boss.musicplayer.model.LrcParser
 import app.boss.musicplayer.model.LyricLine
 import app.boss.musicplayer.model.Song
 import app.boss.musicplayer.model.SourcePlugin
+import coil.ImageLoader
+import coil.request.ImageRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +80,15 @@ class PlayerController(
     private var currentIndex: Int = -1
     private var consecutiveFailures: Int = 0
     private var resolveJob: Job? = null
+
+    // 下 5 首预加载缓存：只缓存链接/歌词/封面，不存音频文件，10 分钟过期
+    private data class PreloadEntry(
+        val song: Song, val url: String, val lyrics: List<LyricLine>,
+        val quality: String, val expiresAt: Long
+    )
+    private val preloadCache = mutableMapOf<String, PreloadEntry>()
+    private var preloadJob: Job? = null
+    private var preloadGeneration = 0
     private var listenerAttachedTo: ExoPlayer? = null
 
     init {
@@ -143,6 +154,7 @@ class PlayerController(
 
     fun play(song: Song, queue: List<Song> = listOf(song)) {
         val q = if (queue.any { it.uniqueKey == song.uniqueKey }) queue else listOf(song) + queue
+        cancelPreload(keepKeys = q.map { it.uniqueKey }.toSet())
         _queue.value = q
         currentIndex = q.indexOfFirst { it.uniqueKey == song.uniqueKey }.coerceAtLeast(0)
         consecutiveFailures = 0
@@ -207,6 +219,7 @@ class PlayerController(
     fun setQuality(quality: String) {
         if (quality == _quality.value) return
         _quality.value = quality
+        cancelPreload()
         val song = _current.value ?: return
         val pos = PlayerHolder.player?.currentPosition ?: 0L
         emitToast("音质切换：${qualityLabel(quality)}")
@@ -244,7 +257,9 @@ class PlayerController(
         resolveJob = scope.launch {
             _loading.value = true
             try {
-                val resolved = resolve(song)
+                val hit = preloadCache.remove(song.uniqueKey)
+                    ?.takeIf { it.expiresAt > System.currentTimeMillis() && it.quality == _quality.value }
+                val resolved = if (hit != null) hit.song to hit.url else resolve(song)
                 if (resolved == null) {
                     handleFailure("《${song.title}》暂无音源")
                     return@launch
@@ -266,7 +281,12 @@ class PlayerController(
                 player.play()
                 consecutiveFailures = 0
                 scope.launch { runCatching { store.addHistory(playSong) } }
-                fetchLyric(playSong)
+                if (hit != null && hit.lyrics.isNotEmpty()) {
+                    _lyrics.value = hit.lyrics
+                } else {
+                    fetchLyric(playSong)
+                }
+                schedulePreload()
             } finally {
                 _loading.value = false
             }
@@ -311,7 +331,7 @@ class PlayerController(
         return null
     }
 
-    private suspend fun resolveOnPlatform(song: Song): Pair<Song, String>? {
+    private suspend fun resolveOnPlatform(song: Song, recordHealth: Boolean = true): Pair<Song, String>? {
         val sources = candidateSources(song)
         if (sources.isEmpty()) return null
         val qualities = qualityChain(_quality.value)
@@ -321,11 +341,11 @@ class PlayerController(
                     withContext(Dispatchers.IO) { engine.musicUrl(source, song, quality) }
                 }.getOrNull()
                 if (!url.isNullOrBlank() && url.startsWith("http")) {
-                    scope.launch { runCatching { store.recordHealth(source.id, true) } }
+                    if (recordHealth) scope.launch { runCatching { store.recordHealth(source.id, true) } }
                     return song to url
                 }
             }
-            scope.launch { runCatching { store.recordHealth(source.id, false) } }
+            if (recordHealth) scope.launch { runCatching { store.recordHealth(source.id, false) } }
         }
         return null
     }
@@ -348,6 +368,76 @@ class PlayerController(
     private fun qualityChain(selected: String): List<String> {
         // 所选音质失败先补 320k（有些源 128k 出不来但 320k 正常），再试其余档
         return (listOf(selected, "320k", "128k", "flac")).distinct()
+    }
+
+    /**
+     * 播放开始后低优先级顺序预解析接下来 5 首（链接+歌词+封面），
+     * 不阻塞当前播放；队列变化时取消旧任务。只存内存，10 分钟过期。
+     */
+    private fun schedulePreload() {
+        preloadJob?.cancel()
+        val generation = ++preloadGeneration
+        val q = _queue.value
+        if (_repeatOne.value || q.size <= 1) return
+        val upcoming = (1..5).mapNotNull { offset ->
+            val i = (currentIndex + offset) % q.size
+            if (i == currentIndex) null else q[i]
+        }.distinctBy { it.uniqueKey }
+        val qualitySnapshot = _quality.value
+        preloadJob = scope.launch(Dispatchers.IO) {
+            delay(2000) // 先让当前歌缓冲，预加载不抢带宽
+            for (song in upcoming) {
+                if (generation != preloadGeneration) return@launch
+                val alreadyCached = withContext(Dispatchers.Main) {
+                    val existing = preloadCache[song.uniqueKey]
+                    existing != null && existing.expiresAt > System.currentTimeMillis() &&
+                        existing.quality == qualitySnapshot
+                }
+                if (alreadyCached) continue
+                val resolved = runCatching {
+                    resolveOnPlatform(song, recordHealth = false)
+                }.getOrNull() ?: continue
+                if (generation != preloadGeneration) return@launch
+                val (playSong, url) = resolved
+                val source = candidateSources(playSong).firstOrNull()
+                val lrc = source?.let {
+                    runCatching { engine.lyric(it, playSong) }.getOrNull()
+                }
+                val lines = if (!lrc.isNullOrBlank()) {
+                    runCatching { LrcParser.parse(lrc) }.getOrDefault(emptyList())
+                } else emptyList()
+                if (!playSong.cover.isNullOrBlank()) {
+                    runCatching {
+                        ImageLoader(appContext).enqueue(
+                            ImageRequest.Builder(appContext).data(playSong.cover).build()
+                        )
+                    }
+                }
+                if (generation != preloadGeneration) return@launch
+                withContext(Dispatchers.Main) {
+                    if (generation == preloadGeneration) {
+                        preloadCache[song.uniqueKey] = PreloadEntry(
+                            playSong, url, lines, qualitySnapshot,
+                            System.currentTimeMillis() + 600_000
+                        )
+                        val now = System.currentTimeMillis()
+                        preloadCache.entries.removeAll { it.value.expiresAt <= now }
+                    }
+                }
+                delay(300)
+            }
+        }
+    }
+
+    private fun cancelPreload(keepKeys: Set<String>? = null) {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadGeneration++
+        if (keepKeys != null) {
+            preloadCache.keys.retainAll(keepKeys)
+        } else {
+            preloadCache.clear()
+        }
     }
 
     private fun fetchLyric(song: Song) {
