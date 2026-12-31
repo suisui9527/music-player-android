@@ -1,0 +1,394 @@
+package app.boss.musicplayer.player
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import app.boss.musicplayer.data.AppStore
+import app.boss.musicplayer.data.PlatformSearch
+import app.boss.musicplayer.engine.LxEngine
+import app.boss.musicplayer.model.LrcParser
+import app.boss.musicplayer.model.LyricLine
+import app.boss.musicplayer.model.Song
+import app.boss.musicplayer.model.SourcePlugin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.random.Random
+
+/**
+ * UI-side playback brain. Transport goes to the ExoPlayer singleton owned by
+ * [PlaybackService] (so the notification/session stay in sync); queue,
+ * URL resolution, fallback, lyrics and health/history bookkeeping live here.
+ */
+class PlayerController(
+    private val appContext: Context,
+    private val store: AppStore,
+    private val engine: LxEngine
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    private val _current = MutableStateFlow<Song?>(null)
+    val current: StateFlow<Song?> = _current.asStateFlow()
+
+    private val _queue = MutableStateFlow<List<Song>>(emptyList())
+    val queue: StateFlow<List<Song>> = _queue.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    private val _durationMs = MutableStateFlow(0L)
+    val durationMs: StateFlow<Long> = _durationMs.asStateFlow()
+
+    private val _lyrics = MutableStateFlow<List<LyricLine>>(emptyList())
+    val lyrics: StateFlow<List<LyricLine>> = _lyrics.asStateFlow()
+
+    private val _quality = MutableStateFlow("320k")
+    val quality: StateFlow<String> = _quality.asStateFlow()
+
+    private val _shuffle = MutableStateFlow(false)
+    val shuffle: StateFlow<Boolean> = _shuffle.asStateFlow()
+
+    private val _repeatOne = MutableStateFlow(false)
+    val repeatOne: StateFlow<Boolean> = _repeatOne.asStateFlow()
+
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
+
+    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toast: SharedFlow<String> = _toast.asSharedFlow()
+
+    private var currentIndex: Int = -1
+    private var consecutiveFailures: Int = 0
+    private var resolveJob: Job? = null
+    private var listenerAttachedTo: ExoPlayer? = null
+
+    init {
+        // Position ticker; cheap and only reads when a player exists.
+        scope.launch {
+            while (true) {
+                PlayerHolder.player?.let { p ->
+                    _positionMs.value = p.currentPosition.coerceAtLeast(0L)
+                    val d = p.duration
+                    if (d > 0) _durationMs.value = d
+                }
+                delay(400)
+            }
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _isPlaying.value = isPlaying
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                if (_repeatOne.value) {
+                    PlayerHolder.player?.let { it.seekTo(0); it.play() }
+                } else {
+                    next(auto = true)
+                }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            handleFailure("播放出错：${error.errorCodeName}")
+        }
+    }
+
+    /** Start the service (if needed) and return its player, waiting briefly for onCreate. */
+    private suspend fun ensurePlayer(): ExoPlayer? {
+        PlayerHolder.player?.let { attach(it); return it }
+        // App is in foreground when the user taps play, so a plain startService
+        // is allowed; MediaSessionService promotes itself to foreground
+        // (with notification) once playback actually starts.
+        runCatching {
+            appContext.startService(Intent(appContext, PlaybackService::class.java))
+        }
+        repeat(50) {
+            PlayerHolder.player?.let { attach(it); return it }
+            delay(100)
+        }
+        return null
+    }
+
+    private fun attach(player: ExoPlayer) {
+        if (listenerAttachedTo !== player) {
+            listenerAttachedTo?.removeListener(playerListener)
+            player.addListener(playerListener)
+            listenerAttachedTo = player
+            _isPlaying.value = player.isPlaying
+        }
+    }
+
+    // ------------------------------------------------------------------ API
+
+    fun play(song: Song, queue: List<Song> = listOf(song)) {
+        val q = if (queue.any { it.uniqueKey == song.uniqueKey }) queue else listOf(song) + queue
+        _queue.value = q
+        currentIndex = q.indexOfFirst { it.uniqueKey == song.uniqueKey }.coerceAtLeast(0)
+        consecutiveFailures = 0
+        startCurrent()
+    }
+
+    fun togglePlayPause() {
+        val player = PlayerHolder.player
+        if (player == null) {
+            _current.value?.let { play(it, _queue.value) }
+            return
+        }
+        if (player.isPlaying) player.pause() else player.play()
+    }
+
+    fun next(auto: Boolean = false) {
+        val q = _queue.value
+        if (q.isEmpty()) return
+        currentIndex = when {
+            _shuffle.value && q.size > 1 -> {
+                var idx = Random.nextInt(q.size)
+                while (idx == currentIndex) idx = Random.nextInt(q.size)
+                idx
+            }
+            currentIndex + 1 < q.size -> currentIndex + 1
+            auto -> 0 // wrap around on auto-advance
+            else -> 0
+        }
+        if (!auto) consecutiveFailures = 0
+        startCurrent()
+    }
+
+    fun previous() {
+        val q = _queue.value
+        if (q.isEmpty()) return
+        // Restart current track if we're well into it (standard behaviour).
+        val pos = PlayerHolder.player?.currentPosition ?: 0L
+        if (pos > 3000) {
+            PlayerHolder.player?.seekTo(0)
+            return
+        }
+        currentIndex = if (currentIndex - 1 >= 0) currentIndex - 1 else q.lastIndex
+        consecutiveFailures = 0
+        startCurrent()
+    }
+
+    fun seekTo(ms: Long) {
+        PlayerHolder.player?.seekTo(ms.coerceAtLeast(0L))
+        _positionMs.value = ms.coerceAtLeast(0L)
+    }
+
+    fun toggleShuffle() {
+        _shuffle.value = !_shuffle.value
+        emitToast(if (_shuffle.value) "随机播放开" else "随机播放关")
+    }
+
+    fun toggleRepeatOne() {
+        _repeatOne.value = !_repeatOne.value
+        emitToast(if (_repeatOne.value) "单曲循环开" else "单曲循环关")
+    }
+
+    fun setQuality(quality: String) {
+        if (quality == _quality.value) return
+        _quality.value = quality
+        val song = _current.value ?: return
+        val pos = PlayerHolder.player?.currentPosition ?: 0L
+        emitToast("音质切换：${qualityLabel(quality)}")
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
+            val resolved = resolve(song)
+            if (resolved == null) {
+                emitToast("该音质获取失败，保持当前播放")
+                return@launch
+            }
+            val player = ensurePlayer() ?: return@launch
+            player.setMediaItem(mediaItem(resolved.first, resolved.second))
+            player.prepare()
+            if (pos > 0) player.seekTo(pos)
+            player.play()
+        }
+    }
+
+    fun qualityLabel(q: String): String = when (q) {
+        "flac" -> "无损 FLAC"
+        "320k" -> "高品质 320K"
+        "128k" -> "标准 128K"
+        else -> q
+    }
+
+    // ------------------------------------------------------------- internals
+
+    private fun startCurrent() {
+        val song = _queue.value.getOrNull(currentIndex) ?: return
+        _current.value = song
+        _lyrics.value = emptyList()
+        _positionMs.value = 0L
+        _durationMs.value = if (song.durationSec > 0) song.durationSec * 1000L else 0L
+        resolveJob?.cancel()
+        resolveJob = scope.launch {
+            _loading.value = true
+            try {
+                val resolved = resolve(song)
+                if (resolved == null) {
+                    handleFailure("《${song.title}》获取播放地址失败")
+                    return@launch
+                }
+                val (playSong, url) = resolved
+                if (playSong.uniqueKey != song.uniqueKey) {
+                    // Cross-platform fallback found the same song elsewhere;
+                    // show what is actually playing, keep queue position.
+                    _current.value = playSong
+                    emitToast("已切换到${platformLabel(playSong.platform)}音源播放")
+                }
+                val player = ensurePlayer()
+                if (player == null) {
+                    handleFailure("播放器启动失败")
+                    return@launch
+                }
+                player.setMediaItem(mediaItem(playSong, url))
+                player.prepare()
+                player.play()
+                consecutiveFailures = 0
+                scope.launch { runCatching { store.addHistory(playSong) } }
+                fetchLyric(playSong)
+            } finally {
+                _loading.value = false
+            }
+        }
+    }
+
+    private fun handleFailure(message: String) {
+        consecutiveFailures++
+        if (consecutiveFailures >= 3 || _queue.value.size <= 1) {
+            emitToast("$message，已停止自动跳过")
+            _isPlaying.value = false
+            consecutiveFailures = 0
+        } else {
+            emitToast("$message，自动跳到下一首")
+            next(auto = true)
+        }
+    }
+
+    /**
+     * Resolve a playable URL: preferred source first, quality fallback
+     * flac -> 320k -> 128k (starting at the selected quality), then other
+     * enabled sources for the platform, then cross-platform search.
+     * Returns the song actually resolved (may differ on cross-platform) + URL.
+     */
+    private suspend fun resolve(song: Song): Pair<Song, String>? {
+        resolveOnPlatform(song)?.let { return it }
+
+        // Cross-platform fallback: search the same title on other platforms.
+        val keyword = listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" ")
+        for (platform in listOf("kw", "kg", "tx", "wy", "mg")) {
+            if (platform.equals(song.platform, ignoreCase = true)) continue
+            val candidates = runCatching {
+                withContext(Dispatchers.IO) {
+                    PlatformSearch.search(platform, keyword, sourceFor(platform))
+                }
+            }.getOrDefault(emptyList())
+            val match = candidates.firstOrNull {
+                it.title.equals(song.title, ignoreCase = true)
+            } ?: candidates.firstOrNull() ?: continue
+            resolveOnPlatform(match)?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun resolveOnPlatform(song: Song): Pair<Song, String>? {
+        val sources = candidateSources(song)
+        if (sources.isEmpty()) return null
+        val qualities = qualityChain(_quality.value)
+        for (source in sources) {
+            for (quality in qualities) {
+                val url = runCatching {
+                    withContext(Dispatchers.IO) { engine.musicUrl(source, song, quality) }
+                }.getOrNull()
+                if (!url.isNullOrBlank() && url.startsWith("http")) {
+                    scope.launch { runCatching { store.recordHealth(source.id, true) } }
+                    return song to url
+                }
+            }
+            scope.launch { runCatching { store.recordHealth(source.id, false) } }
+        }
+        return null
+    }
+
+    private fun candidateSources(song: Song): List<SourcePlugin> {
+        val enabled = store.sources.value.filter { it.enabled }
+        val preferred = enabled.filter { it.id == song.sourceId }
+        val forPlatform = enabled.filter { src ->
+            src.lxPlatforms.any { it.equals(song.platform, ignoreCase = true) }
+        }
+        // Preferred first, then platform matches, then everything else as last resort.
+        return (preferred + forPlatform + enabled).distinctBy { it.id }
+    }
+
+    private fun sourceFor(platform: String): SourcePlugin? =
+        store.sources.value.firstOrNull { src ->
+            src.enabled && src.lxPlatforms.any { it.equals(platform, ignoreCase = true) }
+        } ?: store.sources.value.firstOrNull { it.enabled }
+
+    private fun qualityChain(selected: String): List<String> {
+        val all = listOf("flac", "320k", "128k")
+        val idx = all.indexOf(selected)
+        return if (idx < 0) all else all.drop(idx)
+    }
+
+    private fun fetchLyric(song: Song) {
+        scope.launch {
+            val source = candidateSources(song).firstOrNull() ?: return@launch
+            val lrc = runCatching {
+                withContext(Dispatchers.IO) { engine.lyric(source, song) }
+            }.getOrNull()
+            if (!lrc.isNullOrBlank() && _current.value?.uniqueKey == song.uniqueKey) {
+                _lyrics.value = runCatching { LrcParser.parse(lrc) }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    private fun mediaItem(song: Song, url: String): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setAlbumTitle(song.album)
+            .apply {
+                if (!song.cover.isNullOrBlank()) setArtworkUri(Uri.parse(song.cover))
+            }
+            .build()
+        return MediaItem.Builder()
+            .setUri(url)
+            .setMediaId(song.uniqueKey)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun platformLabel(platform: String): String = when (platform.lowercase()) {
+        "kw" -> "酷我"
+        "kg" -> "酷狗"
+        "tx" -> "QQ音乐"
+        "wy" -> "网易云"
+        "mg" -> "咪咕"
+        else -> platform
+    }
+
+    private fun emitToast(message: String) {
+        _toast.tryEmit(message)
+    }
+}
