@@ -37,6 +37,10 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Whatshot
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material3.AlertDialog
@@ -275,6 +279,83 @@ fun MusicApp() {
         }
     }
 
+
+    // ------------------------------------------------- random play / hot chart
+    var randomLoading by remember { mutableStateOf(false) }
+    var showHotChart by remember { mutableStateOf(false) }
+    var hotSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var hotLoading by remember { mutableStateOf(false) }
+
+    suspend fun searchEverywhere(keyword: String): List<Song> {
+        val out = mutableListOf<Song>()
+        for (platform in listOf("wy", "kw")) {
+            val source = sources.firstOrNull {
+                it.enabled && it.lxPlatforms.any { p -> p.equals(platform, true) }
+            } ?: sources.firstOrNull { it.enabled }
+            out += runCatching {
+                withContext(Dispatchers.IO) { PlatformSearch.search(platform, keyword, source) }
+            }.getOrDefault(emptyList())
+        }
+        return out.filter { it.durationSec >= 60 }
+            .distinctBy { it.title.lowercase() + "|" + it.artist.lowercase() }
+    }
+
+    fun playRandom() {
+        if (randomLoading) return
+        if (sources.none { it.enabled }) {
+            toastMessage = "还没有启用的音源，先导入一个 JS 音源再听"
+            tab = Tab.SOURCES
+            return
+        }
+        scope.launch {
+            randomLoading = true
+            try {
+                for (keyword in RANDOM_KEYWORDS.shuffled().take(3)) {
+                    val songs = searchEverywhere(keyword)
+                    if (songs.isNotEmpty()) {
+                        val queue = songs.shuffled().take(50)
+                        controller.play(queue.first(), queue)
+                        toastMessage = "随机听歌开始，下一首也是随机的"
+                        return@launch
+                    }
+                }
+                toastMessage = "随机听歌没找到歌，再点一次重试"
+            } catch (e: Exception) {
+                toastMessage = "随机听歌失败，再点一次重试"
+            } finally {
+                randomLoading = false
+            }
+        }
+    }
+
+    fun loadHotChart() {
+        if (hotLoading) return
+        if (sources.none { it.enabled }) {
+            toastMessage = "还没有启用的音源，先导入一个 JS 音源再看热榜"
+            return
+        }
+        scope.launch {
+            hotLoading = true
+            try {
+                val merged = mutableListOf<Song>()
+                val seen = mutableSetOf<String>()
+                for (keyword in listOf("热门歌曲", "排行榜", "热歌榜")) {
+                    for (song in searchEverywhere(keyword)) {
+                        val key = song.title.lowercase() + "|" + song.artist.lowercase()
+                        if (seen.add(key)) merged += song
+                    }
+                    if (merged.size >= 50) break
+                }
+                hotSongs = merged.take(50)
+                if (hotSongs.isEmpty()) toastMessage = "热榜加载失败，点刷新重试"
+            } catch (e: Exception) {
+                toastMessage = "热榜加载失败，点刷新重试"
+            } finally {
+                hotLoading = false
+            }
+        }
+    }
+
     val favoriteKeys = remember(favorites) { favorites.map { it.uniqueKey }.toSet() }
     fun toggleFavorite(song: Song) {
         scope.launch { runCatching { store.toggleFavorite(song) } }
@@ -322,6 +403,12 @@ fun MusicApp() {
                             hasEnabledSource = sources.any { it.enabled },
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
+                            randomLoading = randomLoading,
+                            onRandom = ::playRandom,
+                            onHotChart = {
+                                showHotChart = true
+                                if (hotSongs.isEmpty()) loadHotChart()
+                            },
                             onSearchEntry = { tab = Tab.SEARCH },
                             onShortcut = { segment ->
                                 librarySegment = segment
@@ -398,6 +485,29 @@ fun MusicApp() {
                         )
                     }
                 }
+            }
+
+            if (showHotChart) {
+                HotChartScreen(
+                    songs = hotSongs,
+                    loading = hotLoading,
+                    favoriteKeys = favoriteKeys,
+                    currentKey = currentSong?.uniqueKey,
+                    onClose = { showHotChart = false },
+                    onRefresh = ::loadHotChart,
+                    onPlay = { song, queue -> controller.play(song, queue) },
+                    onPlayAll = {
+                        hotSongs.firstOrNull()?.let { controller.play(it, hotSongs) }
+                    },
+                    onShuffle = {
+                        val queue = hotSongs.shuffled()
+                        queue.firstOrNull()?.let {
+                            controller.play(it, queue)
+                            toastMessage = "热榜随机播放"
+                        }
+                    },
+                    onToggleFavorite = ::toggleFavorite
+                )
             }
 
             if (showPlayer && currentSong != null) {
@@ -515,6 +625,9 @@ private fun HomeScreen(
     hasEnabledSource: Boolean,
     favoriteKeys: Set<String>,
     currentKey: String?,
+    randomLoading: Boolean,
+    onRandom: () -> Unit,
+    onHotChart: () -> Unit,
     onSearchEntry: () -> Unit,
     onShortcut: (LibrarySegment) -> Unit,
     onPlay: (Song, List<Song>) -> Unit,
@@ -559,6 +672,71 @@ private fun HomeScreen(
                 Text("搜索歌曲、歌手、专辑", color = TextMuted, fontSize = 15.sp)
             }
             Spacer(Modifier.height(16.dp))
+
+            // 随机听歌 / 热榜入口
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(PinkGoldBrush)
+                        .clickable(enabled = !randomLoading) { onRandom() }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (randomLoading) {
+                        CircularProgressIndicator(
+                            color = Color.White, strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Shuffle, contentDescription = "随机听歌",
+                            tint = Color.White, modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            if (randomLoading) "正在找歌…" else "随机听歌",
+                            color = Color.White, fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp, maxLines = 1, softWrap = false
+                        )
+                        Text(
+                            "不用选，点开就听", color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 12.sp, maxLines = 1, softWrap = false
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(BgCard)
+                        .clickable { onHotChart() }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.Whatshot, contentDescription = "热榜",
+                        tint = GoldAccent, modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            "热榜", color = TextPrimary, fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp, maxLines = 1, softWrap = false
+                        )
+                        Text(
+                            "大家都在听", color = TextMuted, fontSize = 12.sp,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+
 
             if (!hasEnabledSource) {
                 Column(
@@ -649,6 +827,129 @@ private fun ShortcutCard(
         Spacer(Modifier.height(8.dp))
         Text(title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Text("$count 首", color = TextMuted, fontSize = 12.sp)
+    }
+}
+
+
+// ---------------------------------------------------------------- hot chart
+
+/** 通用随机词池：热门/经典/流行/年份/心情，不含任何平台品牌 */
+private val RANDOM_KEYWORDS = listOf(
+    "热门歌曲", "经典老歌", "流行歌曲", "热歌", "经典情歌", "怀旧金曲",
+    "2024 热门", "2023 热门", "2022 热门", "90年代经典", "80年代经典",
+    "治愈歌曲", "伤感情歌", "励志歌曲", "夜晚听的歌", "开车听的歌",
+    "华语流行", "粤语经典", "民谣", "摇滚经典", "情歌对唱", "网络热歌"
+)
+
+@Composable
+private fun HotChartScreen(
+    songs: List<Song>,
+    loading: Boolean,
+    favoriteKeys: Set<String>,
+    currentKey: String?,
+    onClose: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlay: (Song, List<Song>) -> Unit,
+    onPlayAll: () -> Unit,
+    onShuffle: () -> Unit,
+    onToggleFavorite: (Song) -> Unit
+) {
+    Column(Modifier.fillMaxSize().background(BgDark)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextPrimary)
+            }
+            Icon(
+                Icons.Filled.Whatshot, contentDescription = null,
+                tint = GoldAccent, modifier = Modifier.size(24.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "热榜", color = TextPrimary, fontSize = 20.sp,
+                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onRefresh, enabled = !loading) {
+                Icon(Icons.Filled.Refresh, contentDescription = "刷新热榜", tint = TextPrimary)
+            }
+        }
+        if (loading && songs.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = PinkAccent)
+                    Spacer(Modifier.height(12.dp))
+                    Text("正在加载热榜…", color = TextMuted, fontSize = 14.sp)
+                }
+            }
+        } else if (songs.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Filled.Whatshot, contentDescription = null,
+                        tint = GoldAccent, modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("热榜暂时没有歌", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text("先导入一个 JS 音源，或检查网络后重试", color = TextMuted, fontSize = 13.sp)
+                    Spacer(Modifier.height(16.dp))
+                    GradientButton("重试") { onRefresh() }
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                GradientButton("全部播放", Modifier.weight(1f)) { onPlayAll() }
+                Box(
+                    modifier = Modifier.weight(1f)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(BgCardLight)
+                        .clickable { onShuffle() }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Shuffle, contentDescription = null,
+                            tint = TextPrimary, modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "随机播放", color = TextPrimary, fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp, maxLines = 1, softWrap = false
+                        )
+                    }
+                }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(songs.withIndex().toList(), key = { it.value.uniqueKey }) { (index, song) ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${index + 1}",
+                            color = if (index < 3) PinkAccent else TextMuted,
+                            fontSize = if (index < 3) 20.sp else 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1, softWrap = false,
+                            modifier = Modifier.width(44.dp).padding(start = 12.dp)
+                        )
+                        Box(Modifier.weight(1f)) {
+                            SongRow(
+                                song = song,
+                                isFavorite = song.uniqueKey in favoriteKeys,
+                                isCurrent = song.uniqueKey == currentKey,
+                                onClick = { onPlay(song, songs) },
+                                onToggleFavorite = { onToggleFavorite(song) }
+                            )
+                        }
+                    }
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
     }
 }
 
