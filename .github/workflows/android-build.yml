@@ -37,7 +37,7 @@ jobs:
       - name: Build debug + release APK
         env:
           VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: 1.0.${{ github.run_number }}
+          VERSION_NAME: 4.0.0
         run: gradle :app:assembleDebug :app:assembleRelease --stacktrace
 
       - name: Collect APK
