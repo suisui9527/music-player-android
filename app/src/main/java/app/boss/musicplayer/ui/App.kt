@@ -457,13 +457,37 @@ fun MusicApp() {
                             onProbe = { plugin ->
                                 scope.launch {
                                     toastMessage = "正在检测「${plugin.name}」…"
-                                    val result = runCatching {
-                                        withContext(Dispatchers.IO) { engine.probe(plugin) }
-                                    }.getOrDefault(emptyList())
-                                    toastMessage = if (result.isEmpty()) {
-                                        "「${plugin.name}」未返回可用平台"
+                                    // 真探针：搜测试歌逐档取链，320k→128k→flac 任一成功即通过
+                                    val outcome = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val declared = engine.probe(plugin)
+                                                .map { it.substringBefore(':') }
+                                            val platform = declared.firstOrNull { it == "wy" || it == "kw" }
+                                                ?: return@runCatching null
+                                            val song = PlatformSearch.search(platform, "晴天 周杰伦", plugin)
+                                                .firstOrNull() ?: return@runCatching null
+                                            var lastError: Throwable? = null
+                                            for (q in listOf("320k", "128k", "flac")) {
+                                                try {
+                                                    engine.musicUrl(plugin, song, q)
+                                                    return@runCatching q
+                                                } catch (e: Throwable) {
+                                                    lastError = e
+                                                }
+                                            }
+                                            throw lastError ?: IllegalStateException("取链失败")
+                                        }
+                                    }
+                                    val okQuality = outcome.getOrNull()
+                                    if (okQuality != null) {
+                                        store.recordHealth(plugin.id, true)
+                                        toastMessage = "「${plugin.name}」检测通过：$okQuality 取链成功"
                                     } else {
-                                        "「${plugin.name}」可用：${result.joinToString("、") { platformName(it.substringBefore(':')) }}"
+                                        store.recordHealth(
+                                            plugin.id, false,
+                                            outcome.exceptionOrNull()?.message ?: "探针无结果"
+                                        )
+                                        toastMessage = "「${plugin.name}」检测未通过，稍后再试"
                                     }
                                 }
                             }

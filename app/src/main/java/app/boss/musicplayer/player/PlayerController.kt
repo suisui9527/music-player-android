@@ -346,9 +346,8 @@ class PlayerController(
         } ?: store.sources.value.firstOrNull { it.enabled }
 
     private fun qualityChain(selected: String): List<String> {
-        val all = listOf("flac", "320k", "128k")
-        val idx = all.indexOf(selected)
-        return if (idx < 0) all else all.drop(idx)
+        // 所选音质失败先补 320k（有些源 128k 出不来但 320k 正常），再试其余档
+        return (listOf(selected, "320k", "128k", "flac")).distinct()
     }
 
     private fun fetchLyric(song: Song) {
