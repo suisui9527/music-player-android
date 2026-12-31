@@ -290,7 +290,8 @@ fun SongRow(
     // look and read differently (review §5.1-5): a loading row is never
     // announced with the previous playing/paused value, a failed row
     // reads 暂无音源 instead of 已暂停, and a paused row is never
-    // announced as playing. Priority: loading > unavailable > playing.
+    // announced as playing. Priority: unavailable (failure reason
+    // first) > loading/buffering > playing > genuinely paused.
     isPlaying: Boolean = false,
     isLoading: Boolean = false,
     isUnavailable: Boolean = false,
@@ -301,8 +302,8 @@ fun SongRow(
     val largeFont = LocalDensity.current.fontScale >= FoliaTokens.StackFontScale
     val statusLabel = when {
         !isCurrent -> null
-        isLoading -> "加载中"
         isUnavailable -> "暂无音源"
+        isLoading -> "加载中"
         isPlaying -> "正在播放"
         else -> "已暂停"
     }
@@ -326,11 +327,13 @@ fun SongRow(
         Box(contentAlignment = Alignment.Center) {
             CoverImage(song.cover, size = 48.dp)
             if (isCurrent) {
+                // 70% black (was 45%): on a white cover the weakest
+                // status glyph (pink pause) reaches ~3.4:1 (§3.2).
                 Box(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(FoliaTokens.RadiusCover))
-                        .background(Color.Black.copy(alpha = 0.45f)),
+                        .background(Color.Black.copy(alpha = 0.70f)),
                     contentAlignment = Alignment.Center
                 ) {
                     // Decorative: the status text/semantics below carry
@@ -363,7 +366,9 @@ fun SongRow(
         Column(
             Modifier.weight(1f).semantics(mergeDescendants = true) {
                 if (statusLabel != null) {
-                    contentDescription = listOf(song.title, song.artist, statusLabel)
+                    // State word lives in stateDescription only; putting
+                    // it in contentDescription too double-announces it.
+                    contentDescription = listOf(song.title, song.artist)
                         .filter { it.isNotBlank() }.joinToString("，")
                     stateDescription = statusLabel
                     selected = true

@@ -32,6 +32,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
+/** Lyric outcome for the current track (review §5.2-2). */
+enum class LyricsState {
+    /** Request in flight: show loading, never a no-lyric conclusion. */
+    LOADING,
+    /** Timed lines available. */
+    READY,
+    /** Source answered successfully with no lyric: confirmed 无歌词. */
+    EMPTY,
+    /** No request was made, or it failed/unparseable: 暂未获取到歌词. */
+    UNKNOWN
+}
+
 /**
  * UI-side playback brain. Transport goes to the ExoPlayer singleton owned by
  * [PlaybackService] (so the notification/session stay in sync); queue,
@@ -62,12 +74,12 @@ class PlayerController(
     private val _lyrics = MutableStateFlow<List<LyricLine>>(emptyList())
     val lyrics: StateFlow<List<LyricLine>> = _lyrics.asStateFlow()
 
-    // True from track start until the lyric request for that track has
-    // completed (hit, empty, or failed). The lyric page shows loading
-    // while this is true and only shows the no-lyric state once a
-    // completed request came back empty (review §5.1-2).
-    private val _lyricsLoading = MutableStateFlow(false)
-    val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
+    // Loading from track start; EMPTY only for a completed request
+    // that successfully came back with no lyric. A request that never
+    // ran (resolve/player failure) or threw is UNKNOWN, so the page
+    // says 暂未获取到歌词 instead of claiming the song has none.
+    private val _lyricsState = MutableStateFlow(LyricsState.UNKNOWN)
+    val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
 
     private val _quality = MutableStateFlow("320k")
     val quality: StateFlow<String> = _quality.asStateFlow()
@@ -78,6 +90,10 @@ class PlayerController(
     private val _repeatOne = MutableStateFlow(false)
     val repeatOne: StateFlow<Boolean> = _repeatOne.asStateFlow()
 
+    // Pending playback, not just URL resolution: true while resolving
+    // AND while ExoPlayer is buffering with play intent, until it is
+    // actually playing. Only a genuinely paused track (no play intent)
+    // reads 已暂停; buffering never falls through to it (§5.2-2).
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
@@ -86,6 +102,12 @@ class PlayerController(
     // misleading 已暂停. Cleared on every new track attempt.
     private val _currentUnavailable = MutableStateFlow(false)
     val currentUnavailable: StateFlow<Boolean> = _currentUnavailable.asStateFlow()
+
+    // Why the current track terminally failed (e.g. 《x》暂无音源).
+    // Shown ahead of any lyric empty/unknown wording; cleared on a new
+    // attempt and when playback actually starts.
+    private val _currentFailureReason = MutableStateFlow<String?>(null)
+    val currentFailureReason: StateFlow<String?> = _currentFailureReason.asStateFlow()
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
@@ -99,6 +121,34 @@ class PlayerController(
     // the latest track, so a slow request for a skipped track cannot
     // clear or overwrite the new track's state.
     private var trackGeneration: Int = 0
+
+    // Resolve-in-flight ownership + user play intent. Pausing during
+    // resolve/buffering clears intent so the track lands paused and
+    // loading clears; resuming restores 加载中 until it plays.
+    private var pendingResolveToken: Any? = null
+    private var playWanted: Boolean = false
+
+    private fun refreshLoading() {
+        val player = PlayerHolder.player
+        val bufferingPending = player != null && player.playWhenReady &&
+            !player.isPlaying &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+        _loading.value = playWanted &&
+            (pendingResolveToken != null || bufferingPending)
+    }
+
+    private fun beginPendingResolve(): Any {
+        val token = Any()
+        pendingResolveToken = token
+        refreshLoading()
+        return token
+    }
+
+    private fun endPendingResolve(token: Any) {
+        if (pendingResolveToken === token) pendingResolveToken = null
+        refreshLoading()
+    }
 
     // 下 5 首预加载缓存：只缓存链接/歌词/封面，不存音频文件，10 分钟过期
     private data class PreloadEntry(
@@ -129,10 +179,21 @@ class PlayerController(
             _isPlaying.value = isPlaying
             // Actually playing again (e.g. retry after a failure) means
             // the current track is no longer unavailable.
-            if (isPlaying) _currentUnavailable.value = false
+            if (isPlaying) {
+                _currentUnavailable.value = false
+                _currentFailureReason.value = null
+            }
+            refreshLoading()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // External pause/resume (notification, headset) is intent too.
+            playWanted = playWhenReady
+            refreshLoading()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            refreshLoading()
             if (playbackState == Player.STATE_ENDED) {
                 if (_repeatOne.value) {
                     PlayerHolder.player?.let { it.seekTo(0); it.play() }
@@ -169,6 +230,11 @@ class PlayerController(
             player.addListener(playerListener)
             listenerAttachedTo = player
             _isPlaying.value = player.isPlaying
+            // First attach happens mid-resolve (ensurePlayer), when the
+            // fresh player's playWhenReady=false must not overwrite the
+            // pending track's play intent.
+            if (pendingResolveToken == null) playWanted = player.playWhenReady
+            refreshLoading()
         }
     }
 
@@ -184,12 +250,30 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
+        // Terminal failure: tapping play re-resolves from scratch
+        // (the toast's 点播放重试), it does not just poke a dead player.
+        if (_currentUnavailable.value) {
+            _current.value?.let { play(it, _queue.value) }
+            return
+        }
         val player = PlayerHolder.player
         if (player == null) {
             _current.value?.let { play(it, _queue.value) }
             return
         }
-        if (player.isPlaying) player.pause() else player.play()
+        if (playWanted && (_isPlaying.value || _loading.value)) {
+            // Pause also cancels pending playback: a buffering or
+            // still-resolving track must land paused, not start anyway.
+            playWanted = false
+            player.pause()
+            refreshLoading()
+        } else {
+            playWanted = true
+            // While resolving, intent alone is enough: playing the
+            // player now would resume the previous track's audio.
+            if (pendingResolveToken == null) player.play()
+            refreshLoading()
+        }
     }
 
     fun next(auto: Boolean = false) {
@@ -250,23 +334,37 @@ class PlayerController(
         // (re)start the fetch so the loading state cannot stick.
         val generation = trackGeneration
         resolveJob?.cancel()
+        val token = beginPendingResolve()
         resolveJob = scope.launch {
-            val resolved = resolve(song)
-            if (resolved == null) {
-                emitToast("该音质获取失败，保持当前播放")
-                if (_lyricsLoading.value) fetchLyric(song, generation)
-                return@launch
-            }
-            val player = ensurePlayer() ?: run {
-                if (_lyricsLoading.value) fetchLyric(song, generation)
-                return@launch
-            }
-            player.setMediaItem(mediaItem(resolved.first, resolved.second))
-            player.prepare()
-            if (pos > 0) player.seekTo(pos)
-            player.play()
-            if (_lyricsLoading.value && _lyrics.value.isEmpty()) {
-                fetchLyric(resolved.first, generation)
+            try {
+                val resolved = resolve(song)
+                if (resolved == null) {
+                    emitToast("该音质获取失败，保持当前播放")
+                    // Resume intent may have been set while resolving
+                    // without touching the player; restore it now.
+                    if (playWanted) PlayerHolder.player?.play()
+                    if (_lyricsState.value == LyricsState.LOADING) fetchLyric(song, generation)
+                    return@launch
+                }
+                val player = ensurePlayer() ?: run {
+                    if (_lyricsState.value == LyricsState.LOADING) fetchLyric(song, generation)
+                    return@launch
+                }
+                player.setMediaItem(mediaItem(resolved.first, resolved.second))
+                player.prepare()
+                if (pos > 0) player.seekTo(pos)
+                // A prepared track is available again even if it lands
+                // paused; it no longer reads 暂无音源.
+                _currentUnavailable.value = false
+                _currentFailureReason.value = null
+                // Preserve intent: a paused track stays paused across a
+                // quality switch; a pending one buffers as 加载中.
+                if (playWanted) player.play() else player.pause()
+                if (_lyricsState.value == LyricsState.LOADING && _lyrics.value.isEmpty()) {
+                    fetchLyric(resolved.first, generation)
+                }
+            } finally {
+                endPendingResolve(token)
             }
         }
     }
@@ -285,26 +383,30 @@ class PlayerController(
         val generation = ++trackGeneration
         _current.value = song
         _currentUnavailable.value = false
+        _currentFailureReason.value = null
         _lyrics.value = emptyList()
         // Loading from the moment the track changes, not from when the
         // lyric fetch eventually starts after URL resolution.
-        _lyricsLoading.value = true
-        _loading.value = true
+        _lyricsState.value = LyricsState.LOADING
+        playWanted = true
         _positionMs.value = 0L
         _durationMs.value = if (song.durationSec > 0) song.durationSec * 1000L else 0L
         resolveJob?.cancel()
+        val token = beginPendingResolve()
         resolveJob = scope.launch {
             try {
                 val hit = preloadCache.remove(song.uniqueKey)
                     ?.takeIf { it.expiresAt > System.currentTimeMillis() && it.quality == _quality.value }
                 val resolved = if (hit != null) hit.song to hit.url else resolve(song)
                 if (resolved == null) {
-                    // No lyric fetch will start for this track; the
-                    // request is complete-empty. Guarded: handleFailure
-                    // may advance to the next track, whose loading
-                    // state must not be cleared by this one.
+                    // No lyric fetch will start for this track: that is
+                    // UNKNOWN, not confirmed-empty. Guarded: handleFailure
+                    // may advance to the next track, whose state must
+                    // not be overwritten by this one.
                     handleFailure("《${song.title}》暂无音源")
-                    if (generation == trackGeneration) _lyricsLoading.value = false
+                    if (generation == trackGeneration) {
+                        _lyricsState.value = LyricsState.UNKNOWN
+                    }
                     return@launch
                 }
                 val (playSong, url) = resolved
@@ -317,25 +419,32 @@ class PlayerController(
                 val player = ensurePlayer()
                 if (player == null) {
                     handleFailure("播放器启动失败")
-                    if (generation == trackGeneration) _lyricsLoading.value = false
+                    if (generation == trackGeneration) {
+                        _lyricsState.value = LyricsState.UNKNOWN
+                    }
                     return@launch
                 }
                 player.setMediaItem(mediaItem(playSong, url))
                 player.prepare()
-                player.play()
+                // The user may have paused while resolving; honour it.
+                // Otherwise play() enters buffering, which refreshLoading
+                // keeps as 加载中 until onIsPlayingChanged fires.
+                if (playWanted) player.play() else player.pause()
                 consecutiveFailures = 0
                 scope.launch { runCatching { store.addHistory(playSong) } }
                 if (generation == trackGeneration) {
                     if (hit != null && hit.lyrics.isNotEmpty()) {
                         _lyrics.value = hit.lyrics
-                        _lyricsLoading.value = false
+                        _lyricsState.value = LyricsState.READY
                     } else {
                         fetchLyric(playSong, generation)
                     }
                 }
                 schedulePreload()
             } finally {
-                if (generation == trackGeneration) _loading.value = false
+                // Resolve done; buffering (if any) still counts as
+                // loading via refreshLoading inside endPendingResolve.
+                endPendingResolve(token)
             }
         }
     }
@@ -345,7 +454,16 @@ class PlayerController(
         if (consecutiveFailures >= 3 || _queue.value.size <= 1) {
             emitToast("$message。已自动换源/换音质重试仍失败，先停在这里，检查网络后点播放重试")
             _isPlaying.value = false
+            playWanted = false
+            PlayerHolder.player?.pause()
             _currentUnavailable.value = true
+            _currentFailureReason.value = message
+            // A lyric request that never completed is unknown, not
+            // confirmed-empty; ready lyrics stay as they are.
+            if (_lyrics.value.isEmpty() && _lyricsState.value == LyricsState.LOADING) {
+                _lyricsState.value = LyricsState.UNKNOWN
+            }
+            refreshLoading()
             consecutiveFailures = 0
         } else {
             emitToast("$message，已自动重试，继续下一首")
@@ -490,23 +608,40 @@ class PlayerController(
 
     private fun fetchLyric(song: Song, generation: Int) {
         scope.launch {
-            try {
-                val source = candidateSources(song).firstOrNull() ?: return@launch
-                val lrc = runCatching {
-                    withContext(Dispatchers.IO) { engine.lyric(source, song) }
-                }.getOrNull()
+            // No candidate source: no request was made, so the outcome
+            // is unknown — never claim the song has no lyrics.
+            val source = candidateSources(song).firstOrNull()
+            if (source == null) {
                 if (generation == trackGeneration) {
-                    // Completed request: publish whatever came back,
-                    // including empty (blank/failed/unparseable), so the
-                    // page can leave the loading state for no-lyric.
-                    _lyrics.value = if (!lrc.isNullOrBlank()) {
-                        runCatching { LrcParser.parse(lrc) }.getOrDefault(emptyList())
-                    } else {
-                        emptyList()
-                    }
+                    _lyricsState.value = LyricsState.UNKNOWN
                 }
-            } finally {
-                if (generation == trackGeneration) _lyricsLoading.value = false
+                return@launch
+            }
+            try {
+                // engine.lyric throws on failure and returns null only
+                // when the source answered with no lyric, which is the
+                // one confirmed-empty case.
+                val lrc = withContext(Dispatchers.IO) { engine.lyric(source, song) }
+                if (generation != trackGeneration) return@launch
+                if (lrc.isNullOrBlank()) {
+                    _lyrics.value = emptyList()
+                    _lyricsState.value = LyricsState.EMPTY
+                } else {
+                    val lines = runCatching { LrcParser.parse(lrc) }
+                        .getOrDefault(emptyList())
+                    _lyrics.value = lines
+                    // Non-blank but unparseable/untimed is not proof of
+                    // no lyrics either.
+                    _lyricsState.value =
+                        if (lines.isNotEmpty()) LyricsState.READY else LyricsState.UNKNOWN
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == trackGeneration) {
+                    _lyrics.value = emptyList()
+                    _lyricsState.value = LyricsState.UNKNOWN
+                }
             }
         }
     }

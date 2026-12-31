@@ -78,6 +78,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -1855,9 +1857,24 @@ private fun LibraryScreen(
 private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
     val song by controller.current.collectAsState()
     val isPlaying by controller.isPlaying.collectAsState()
+    val loading by controller.loading.collectAsState()
+    val unavailable by controller.currentUnavailable.collectAsState()
     val positionMs by controller.positionMs.collectAsState()
     val durationMs by controller.durationMs.collectAsState()
     val current = song ?: return
+    // Same state priority as SongRow/play key: failure, then
+    // loading/buffering, then playing (no label), then paused.
+    val statusLabel = when {
+        unavailable -> "暂无音源"
+        loading -> "加载中"
+        isPlaying -> null
+        else -> "已暂停"
+    }
+    val statusColor = when (statusLabel) {
+        "暂无音源" -> DangerRed
+        "加载中" -> GoldAccent
+        else -> PinkAccent
+    }
 
     Column(
         Modifier
@@ -1888,30 +1905,52 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
                     lineHeight = 24.sp, fontWeight = FontWeight.Medium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    current.artist, color = TextMuted, fontSize = 14.sp,
-                    lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        current.artist, color = TextMuted, fontSize = 14.sp,
+                        lineHeight = 20.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (statusLabel != null) {
+                        Text(
+                            " · $statusLabel", color = statusColor,
+                            fontSize = 14.sp, lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1
+                        )
+                    }
+                }
             }
             // Solid accent (not a second gradient over the page beneath).
             val playInteraction = remember { MutableInteractionSource() }
+            // Spinner while pending/buffering; the one semantic reads
+            // the next action, visible status text reads the state.
+            val playAction = if (loading || isPlaying) "暂停" else "播放"
             Box(
                 modifier = Modifier
                     .size(FoliaTokens.TouchMin)
                     .pressScale(playInteraction)
                     .clip(CircleShape)
                     .background(PinkAccent)
+                    .semantics { contentDescription = playAction }
                     .clickable(interactionSource = playInteraction, indication = null) {
                         controller.togglePlayPause()
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "暂停" else "播放",
-                    tint = OnGradient,
-                    modifier = Modifier.size(28.dp)
-                )
+                if (loading) {
+                    CircularProgressIndicator(
+                        color = OnGradient, strokeWidth = 2.dp,
+                        modifier = Modifier.size(24.dp)
+                    )
+                } else {
+                    Icon(
+                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = OnGradient,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
             IconButton(
                 onClick = { controller.next() },

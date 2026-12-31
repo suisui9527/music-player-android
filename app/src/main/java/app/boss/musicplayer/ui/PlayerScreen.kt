@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
@@ -70,16 +71,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.palette.graphics.Palette
 import app.boss.musicplayer.model.Song
+import app.boss.musicplayer.player.LyricsState
 import app.boss.musicplayer.player.PlayerController
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -112,7 +117,9 @@ fun PlayerScreen(
     val positionMs by controller.positionMs.collectAsState()
     val durationMs by controller.durationMs.collectAsState()
     val lyrics by controller.lyrics.collectAsState()
-    val lyricsLoading by controller.lyricsLoading.collectAsState()
+    val lyricsState by controller.lyricsState.collectAsState()
+    val currentUnavailable by controller.currentUnavailable.collectAsState()
+    val failureReason by controller.currentFailureReason.collectAsState()
     val quality by controller.quality.collectAsState()
     val shuffle by controller.shuffle.collectAsState()
     val repeatOne by controller.repeatOne.collectAsState()
@@ -129,6 +136,7 @@ fun PlayerScreen(
     var showLyrics by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val textMeasurer = rememberTextMeasurer()
 
     // Palette colours from the cover; pink/gold fallback.
     val context = LocalContext.current
@@ -224,7 +232,9 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize().blur(32.dp)
                     )
                 }
-                Box(Modifier.fillMaxSize().background(BgDark.copy(alpha = 0.72f)))
+                // 78% (was 72%): muted lyric text on a white cover
+                // goes from ~3.97:1 to ~4.98:1 (review §3.2).
+                Box(Modifier.fillMaxSize().background(BgDark.copy(alpha = 0.78f)))
             }
             PlayerTheme.MINIMAL -> {
                 Box(Modifier.fillMaxSize().background(BgDark))
@@ -359,22 +369,63 @@ fun PlayerScreen(
                 if (showLyrics) {
                     LyricsView(
                         lines = lyrics,
-                        isLoading = lyricsLoading,
+                        lyricsState = lyricsState,
+                        failureReason = if (currentUnavailable) failureReason else null,
                         positionMs = positionMs,
                         onBackToDisc = { showLyrics = false }
                     )
                 } else {
-                    // Disc diameter: min(74% of width, remaining height, 320);
-                    // below 168 fall back to a 96dp square cover so transport
-                    // controls always survive small/landscape screens (§2.3).
+                    // Failure reason first, then pending, then gestures.
+                    // previous(): >3s in restarts this track, otherwise
+                    // goes to the previous track.
+                    val hintText = when {
+                        currentUnavailable ->
+                            (failureReason ?: "暂无音源") + " · 点播放重试"
+                        loading -> "正在为你准备播放，失败会自动换源重试…"
+                        else -> "上滑下一首 · 下滑上一首（播放超过 3 秒则回到开头）· 点按看歌词"
+                    }
+                    // Disc diameter from the hint's measured height plus
+                    // the outer ring, not a fixed 48dp reserve: a hint
+                    // wrapping to two lines at large font used to push
+                    // the column past the available height (§3.1).
                     BoxWithConstraints(
                         Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
-                        val discSize = minOf(maxWidth * 0.74f, maxHeight - 48.dp, 320.dp)
+                        val density = LocalDensity.current
+                        val hintStyle = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
+                        val hintTextHeight = with(density) {
+                            textMeasurer.measure(
+                                text = hintText,
+                                style = hintStyle,
+                                constraints = Constraints(
+                                    maxWidth = (maxWidth - FoliaTokens.Space12 * 2)
+                                        .coerceAtLeast(0.dp).roundToPx()
+                                )
+                            ).size.height.toDp()
+                        }
+                        // Hint pill vertical padding + spacer below disc.
+                        val hintReserve = hintTextHeight + FoliaTokens.Space4 * 2 +
+                            FoliaTokens.Space12
+                        // Outer ring adds 16dp around the disc itself.
+                        // 1dp rounding guard so the exact-fit column
+                        // never clips by a pixel.
+                        val discSize = minOf(
+                            maxWidth * 0.74f,
+                            maxHeight - hintReserve - 16.dp - 1.dp,
+                            320.dp
+                        ).coerceAtLeast(0.dp)
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             if (discSize < 168.dp) {
-                                CoverImage(cover = current.cover, size = 96.dp)
+                                // Small cover, shrunk further if even it
+                                // plus the measured hint would not fit,
+                                // so the hint always stays readable.
+                                val coverSize = minOf(
+                                    96.dp,
+                                    maxWidth * 0.74f,
+                                    maxHeight - hintReserve
+                                ).coerceAtLeast(0.dp)
+                                CoverImage(cover = current.cover, size = coverSize)
                             } else {
                                 Box(contentAlignment = Alignment.Center) {
                                     // Vinyl: 18s/rev, rotates only while playing,
@@ -413,11 +464,8 @@ fun PlayerScreen(
                             }
                             Spacer(Modifier.height(FoliaTokens.Space12))
                             Text(
-                                if (loading) "正在为你准备播放，失败会自动换源重试…"
-                                // previous(): >3s in restarts this track,
-                                // otherwise goes to the previous track.
-                                else "上滑下一首 · 下滑上一首（播放超过 3 秒则回到开头）· 点按看歌词",
-                                color = TextPrimary, fontSize = 13.sp, lineHeight = 18.sp,
+                                hintText,
+                                color = TextPrimary, style = hintStyle,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
@@ -544,12 +592,19 @@ fun PlayerScreen(
                         )
                     }
                     val playInteraction = remember { MutableInteractionSource() }
+                    // Buffering/pending shows the spinner and reads as
+                    // the next action (暂停 cancels pending playback);
+                    // only a truly paused/unavailable track offers 播放.
+                    // Action lives in this one semantic; the glyph and
+                    // spinner are decorative.
+                    val playAction = if (loading || isPlaying) "暂停" else "播放"
                     Box(
                         modifier = Modifier
                             .size(64.dp)
                             .pressScale(playInteraction)
                             .clip(CircleShape)
                             .background(PinkGoldBrush)
+                            .semantics { contentDescription = playAction }
                             .clickable(interactionSource = playInteraction, indication = null) {
                                 controller.togglePlayPause()
                             },
@@ -560,7 +615,7 @@ fun PlayerScreen(
                         } else {
                             Icon(
                                 if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "暂停" else "播放",
+                                contentDescription = null,
                                 tint = OnGradient,
                                 modifier = Modifier.size(32.dp)
                             )
@@ -598,39 +653,94 @@ fun PlayerScreen(
 @Composable
 private fun LyricsView(
     lines: List<app.boss.musicplayer.model.LyricLine>,
-    isLoading: Boolean,
+    lyricsState: LyricsState,
+    failureReason: String?,
     positionMs: Long,
     onBackToDisc: () -> Unit
 ) {
     if (lines.isEmpty()) {
-        // Request still in progress reads as loading; the no-lyric
-        // state is only for a completed request that came back empty
-        // (review §5.1-2), never as a placeholder while waiting.
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.semantics {
-                stateDescription = if (isLoading) "歌词加载中" else "暂无同步歌词"
+        // Priority: playback failure reason, then loading, then the
+        // confirmed-empty vs unknown distinction. No state claims
+        // playback is unaffected (review §5.2-2). Visible text carries
+        // the state for screen readers; no duplicate stateDescription.
+        val title: String
+        val subtitle: String?
+        when {
+            failureReason != null -> {
+                title = failureReason
+                subtitle = "已自动换源/换音质重试仍失败，检查网络后点播放重试"
             }
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(color = PinkAccent, modifier = Modifier.size(40.dp))
-            } else {
-                ArcGoldMotif(Modifier.size(64.dp))
+            lyricsState == LyricsState.LOADING -> {
+                title = "歌词加载中…"
+                subtitle = null
             }
-            Spacer(Modifier.height(FoliaTokens.Space16))
-            Text(
-                if (isLoading) "歌词加载中…" else "这首歌还没有同步歌词",
-                color = TextPrimary,
-                fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(FoliaTokens.Space8))
-            Text(
-                "播放不受影响", color = TextMuted,
-                fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(FoliaTokens.Space16))
-            SecondaryButton("返回唱片") { onBackToDisc() }
+            lyricsState == LyricsState.EMPTY -> {
+                title = "无歌词"
+                subtitle = "这首歌还没有同步歌词"
+            }
+            else -> {
+                title = "暂未获取到歌词"
+                subtitle = "这次没拿到歌词，不代表这首歌没有歌词"
+            }
+        }
+        // Return action is pinned below the scrollable column, so it
+        // stays visible at any font size; the column itself gets the
+        // same scroll protection as the lyrics body (§5.2-1).
+        Column(Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().weight(1f)
+            ) {
+                Column(
+                    Modifier.fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .heightIn(min = maxHeight)
+                            .padding(FoliaTokens.Space16),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        when {
+                            failureReason != null -> Icon(
+                                Icons.Filled.MusicOff,
+                                contentDescription = null,
+                                tint = DangerRed,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            lyricsState == LyricsState.LOADING ->
+                                CircularProgressIndicator(
+                                    color = PinkAccent,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                            else -> ArcGoldMotif(Modifier.size(64.dp))
+                        }
+                        Spacer(Modifier.height(FoliaTokens.Space16))
+                        Text(
+                            title,
+                            color = TextPrimary,
+                            fontSize = 18.sp, lineHeight = 26.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                        if (subtitle != null) {
+                            Spacer(Modifier.height(FoliaTokens.Space8))
+                            Text(
+                                subtitle, color = TextMuted,
+                                fontSize = 14.sp, lineHeight = 20.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                Modifier.fillMaxWidth()
+                    .padding(bottom = FoliaTokens.Space8),
+                contentAlignment = Alignment.Center
+            ) {
+                SecondaryButton("返回唱片") { onBackToDisc() }
+            }
         }
         return
     }

@@ -128,28 +128,30 @@ class LxEngine(context: Context) {
     }
 
     /**
-     * Raw LRC text, or null when the source has no lyric for this song or
-     * anything goes wrong (most LX sources only implement musicUrl).
+     * Raw LRC text, or null only when the source answered successfully
+     * with no lyric for this song (confirmed empty). Failures throw, so
+     * callers can tell 暂未获取到歌词 apart from 无歌词 (review §5.2-2);
+     * preload already wraps this in runCatching.
      */
     suspend fun lyric(source: SourcePlugin, song: Song): String? {
-        return try {
-            val value = runDriver(
+        val value = try {
+            runDriver(
                 source,
                 mode = "lyric",
                 platform = song.platform,
                 musicInfoJson = song.musicInfoJson,
             )
-            when (value) {
-                is JsonPrimitive -> value.content.takeIf { it.isNotBlank() }
-                is JsonObject -> (value["lyric"] as? JsonPrimitive)?.content
-                    ?.takeIf { it.isNotBlank() }
-                else -> null
-            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "lyric from ${source.name} failed", e)
-            null
+            throw e
+        }
+        return when (value) {
+            is JsonPrimitive -> value.content.takeIf { it.isNotBlank() }
+            is JsonObject -> (value["lyric"] as? JsonPrimitive)?.content
+                ?.takeIf { it.isNotBlank() }
+            else -> null
         }
     }
 
