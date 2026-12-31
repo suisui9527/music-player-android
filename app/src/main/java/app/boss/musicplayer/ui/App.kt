@@ -266,9 +266,9 @@ fun MusicApp() {
                 searchResults = withContext(Dispatchers.IO) {
                     PlatformSearch.search(searchPlatform, kw, source)
                 }
-                if (searchResults.isEmpty()) toastMessage = "没有搜到结果，换个关键词或平台试试"
+                if (searchResults.isEmpty()) toastMessage = "没有搜到结果，换个关键词试试"
             } catch (e: Exception) {
-                toastMessage = "搜索失败：${e.message ?: "网络错误"}"
+                toastMessage = "搜索失败，请稍后重试"
             } finally {
                 searching = false
             }

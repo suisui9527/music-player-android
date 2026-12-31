@@ -380,7 +380,6 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                PlatformTag(current.platform)
                 IconButton(onClick = { onToggleFavorite(current) }) {
                     Icon(
                         if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,

@@ -102,21 +102,6 @@ fun CoverImage(
 }
 
 @Composable
-fun PlatformTag(platform: String) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(PinkAccent.copy(alpha = 0.18f))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Text(
-            platformName(platform), color = PinkAccent, fontSize = 10.sp,
-            fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
-        )
-    }
-}
-
-@Composable
 fun SongRow(
     song: Song,
     isFavorite: Boolean,
@@ -164,8 +149,6 @@ fun SongRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Spacer(Modifier.width(6.dp))
-                PlatformTag(song.platform)
             }
         }
         if (song.durationSec > 0) {

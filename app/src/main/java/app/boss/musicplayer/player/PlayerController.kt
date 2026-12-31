@@ -110,7 +110,7 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            handleFailure("播放出错：${error.errorCodeName}")
+            handleFailure("播放失败")
         }
     }
 
@@ -246,7 +246,7 @@ class PlayerController(
             try {
                 val resolved = resolve(song)
                 if (resolved == null) {
-                    handleFailure("《${song.title}》获取播放地址失败")
+                    handleFailure("《${song.title}》暂无音源")
                     return@launch
                 }
                 val (playSong, url) = resolved
@@ -254,7 +254,7 @@ class PlayerController(
                     // Cross-platform fallback found the same song elsewhere;
                     // show what is actually playing, keep queue position.
                     _current.value = playSong
-                    emitToast("已切换到${platformLabel(playSong.platform)}音源播放")
+                    emitToast("已为你继续播放")
                 }
                 val player = ensurePlayer()
                 if (player == null) {
@@ -377,15 +377,6 @@ class PlayerController(
             .setMediaId(song.uniqueKey)
             .setMediaMetadata(metadata)
             .build()
-    }
-
-    private fun platformLabel(platform: String): String = when (platform.lowercase()) {
-        "kw" -> "酷我"
-        "kg" -> "酷狗"
-        "tx" -> "QQ音乐"
-        "wy" -> "网易云"
-        "mg" -> "咪咕"
-        else -> platform
     }
 
     private fun emitToast(message: String) {
