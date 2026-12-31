@@ -415,6 +415,10 @@ fun PlayerScreen(
                             maxHeight - hintReserve - 16.dp - 1.dp,
                             320.dp
                         ).coerceAtLeast(0.dp)
+                        // Capture constraints: nested ColumnScope
+                        // shadows the BoxWithConstraints receiver.
+                        val boxMaxWidth = maxWidth
+                        val boxMaxHeight = maxHeight
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             if (discSize < 168.dp) {
                                 // Small cover, shrunk further if even it
@@ -422,8 +426,8 @@ fun PlayerScreen(
                                 // so the hint always stays readable.
                                 val coverSize = minOf(
                                     96.dp,
-                                    maxWidth * 0.74f,
-                                    maxHeight - hintReserve
+                                    boxMaxWidth * 0.74f,
+                                    boxMaxHeight - hintReserve
                                 ).coerceAtLeast(0.dp)
                                 CoverImage(cover = current.cover, size = coverSize)
                             } else {
@@ -690,13 +694,14 @@ private fun LyricsView(
             BoxWithConstraints(
                 Modifier.fillMaxWidth().weight(1f)
             ) {
+                val viewportHeight = maxHeight
                 Column(
                     Modifier.fillMaxSize()
                         .verticalScroll(rememberScrollState())
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth()
-                            .heightIn(min = maxHeight)
+                            .heightIn(min = viewportHeight)
                             .padding(FoliaTokens.Space16),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
