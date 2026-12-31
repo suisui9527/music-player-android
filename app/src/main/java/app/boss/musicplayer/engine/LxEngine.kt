@@ -491,6 +491,7 @@ class LxEngine(context: Context) {
                     currentUrl = next
                     hops++
                 }
+                JSONObject().put("error", "too many redirects").toString()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
