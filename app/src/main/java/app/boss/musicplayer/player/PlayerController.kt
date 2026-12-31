@@ -254,7 +254,7 @@ class PlayerController(
                     // Cross-platform fallback found the same song elsewhere;
                     // show what is actually playing, keep queue position.
                     _current.value = playSong
-                    emitToast("已为你继续播放")
+                    emitToast("刚才的来源没播出来，已自动换源继续播放")
                 }
                 val player = ensurePlayer()
                 if (player == null) {
@@ -276,11 +276,11 @@ class PlayerController(
     private fun handleFailure(message: String) {
         consecutiveFailures++
         if (consecutiveFailures >= 3 || _queue.value.size <= 1) {
-            emitToast("$message，已停止自动跳过")
+            emitToast("$message。已自动换源/换音质重试仍失败，先停在这里，检查网络后点播放重试")
             _isPlaying.value = false
             consecutiveFailures = 0
         } else {
-            emitToast("$message，自动跳到下一首")
+            emitToast("$message，已自动重试，继续下一首")
             next(auto = true)
         }
     }

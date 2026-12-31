@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -246,8 +249,14 @@ fun MusicApp() {
                 runCatching {
                     store.saveSources(store.sources.value.map { if (it.id == probed.id) probed else it })
                 }
-                toastMessage = "「${plugin.name}」支持：" +
-                    platforms.joinToString("、") { platformName(it.substringBefore(':')) }
+                // Step 2 done (auto-detected) -> step 3: land on search so a
+                // first-time user can play their first song right away.
+                // Count only; no channel/brand list in UI.
+                toastMessage = "检测完成，可用渠道 ${platforms.size} 个，去搜第一首歌吧"
+                tab = Tab.SEARCH
+            } else {
+                toastMessage = "已保存，但自动检测没通过，可在「音源」里点检测再试"
+                tab = Tab.SOURCES
             }
         }
     }
@@ -257,22 +266,58 @@ fun MusicApp() {
     var searchPlatform by remember { mutableStateOf("kw") }
     var searchResults by remember { mutableStateOf<List<Song>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
+    // Inline, recoverable search feedback: input and prior results are kept
+    // on failure so a weak network never costs the user their typing.
+    var searchNotice by remember { mutableStateOf<String?>(null) }
+    var searchSuggestion by remember { mutableStateOf<String?>(null) }
 
-    fun doSearch() {
-        val kw = searchKeyword.trim()
-        if (kw.isEmpty()) return
+    fun doSearch(overrideKeyword: String? = null) {
+        val kw = (overrideKeyword ?: searchKeyword).trim().replace(Regex("\\s+"), " ")
+        if (kw.isEmpty()) {
+            searchNotice = "先输入歌名或歌手，再点搜索"
+            return
+        }
+        if (overrideKeyword != null) searchKeyword = kw
+        if (sources.none { it.enabled }) {
+            searchNotice = "还没有启用的音源，先到「音源」导入并启用，再回来搜"
+            return
+        }
         scope.launch {
             searching = true
+            searchNotice = null
+            searchSuggestion = null
             try {
                 val source = sources.firstOrNull {
                     it.enabled && it.lxPlatforms.any { p -> p.equals(searchPlatform, true) }
                 } ?: sources.firstOrNull { it.enabled }
-                searchResults = withContext(Dispatchers.IO) {
+                var results = withContext(Dispatchers.IO) {
                     PlatformSearch.search(searchPlatform, kw, source)
                 }
-                if (searchResults.isEmpty()) toastMessage = "没有搜到结果，换个关键词试试"
+                if (results.isEmpty()) {
+                    // Typo tolerance within the same search: retry once with a
+                    // simplified query (drop bracket/version words, then keep
+                    // the first term) before asking the user to retype.
+                    val simplified = kw
+                        .replace(Regex("[\\(（\\[【].*?[\\)）\\]】]"), " ")
+                        .replace(Regex("(?i)\\b(live|remix|伴奏|现场版|翻唱)\\b"), " ")
+                        .trim().replace(Regex("\\s+"), " ")
+                    val fallback = listOf(simplified, simplified.substringBefore(" "))
+                        .firstOrNull { it.isNotBlank() && it != kw }
+                    if (fallback != null) {
+                        results = withContext(Dispatchers.IO) {
+                            PlatformSearch.search(searchPlatform, fallback, source)
+                        }
+                        if (results.isNotEmpty()) searchSuggestion = fallback
+                    }
+                }
+                searchResults = results
+                if (results.isEmpty()) {
+                    searchNotice = "未找到匹配项，检查错别字，或只搜歌名试试"
+                    searchSuggestion = kw.substringBefore(" ").takeIf { it.isNotBlank() && it != kw }
+                }
             } catch (e: Exception) {
-                toastMessage = "搜索失败，请稍后重试"
+                // Keep keyword + previous results; offer in-place retry.
+                searchNotice = "网络不稳定，搜索没完成。输入已保留，点重试即可"
             } finally {
                 searching = false
             }
@@ -280,7 +325,7 @@ fun MusicApp() {
     }
 
 
-    // ------------------------------------------------- random play / hot chart
+    // ---------------------------------------------- random play / 主题探索
     var randomLoading by remember { mutableStateOf(false) }
     var showHotChart by remember { mutableStateOf(false) }
     var hotSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -331,7 +376,7 @@ fun MusicApp() {
     fun loadHotChart() {
         if (hotLoading) return
         if (sources.none { it.enabled }) {
-            toastMessage = "还没有启用的音源，先导入一个 JS 音源再看热榜"
+            toastMessage = "还没有启用的音源，先导入一个 JS 音源再逛主题探索"
             return
         }
         scope.launch {
@@ -347,9 +392,9 @@ fun MusicApp() {
                     if (merged.size >= 50) break
                 }
                 hotSongs = merged.take(50)
-                if (hotSongs.isEmpty()) toastMessage = "热榜加载失败，点刷新重试"
+                if (hotSongs.isEmpty()) toastMessage = "主题探索暂时没加载出来，检查网络后点刷新重试"
             } catch (e: Exception) {
-                toastMessage = "热榜加载失败，点刷新重试"
+                toastMessage = "网络不稳定，主题探索没加载出来，点刷新重试"
             } finally {
                 hotLoading = false
             }
@@ -426,9 +471,11 @@ fun MusicApp() {
                             onPlatformChange = { searchPlatform = it },
                             results = searchResults,
                             searching = searching,
+                            notice = searchNotice,
+                            suggestion = searchSuggestion,
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
-                            onSearch = ::doSearch,
+                            onSearch = { kw -> doSearch(kw) },
                             onPlay = { song -> controller.play(song, searchResults) },
                             onToggleFavorite = ::toggleFavorite
                         )
@@ -527,7 +574,7 @@ fun MusicApp() {
                         val queue = hotSongs.shuffled()
                         queue.firstOrNull()?.let {
                             controller.play(it, queue)
-                            toastMessage = "热榜随机播放"
+                            toastMessage = "主题探索随机播放"
                         }
                     },
                     onToggleFavorite = ::toggleFavorite
@@ -550,12 +597,13 @@ fun MusicApp() {
             AlertDialog(
                 onDismissRequest = { showPasteDialog = false },
                 containerColor = BgCard,
+                shape = RoundedCornerShape(FoliaTokens.RadiusSheet),
                 title = { Text("导入音源", color = TextPrimary) },
                 text = {
                     Column {
                         Text(
-                            "粘贴音源链接（.js）或直接粘贴音源代码",
-                            color = TextMuted, fontSize = 13.sp
+                            "第 1 步：粘贴音源链接（.js）或音源代码。导入后会自动检测，检测通过就能搜歌播放。本应用不提供歌曲和音源，只导入你信任的脚本。",
+                            color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
                         )
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
@@ -588,6 +636,7 @@ fun MusicApp() {
             AlertDialog(
                 onDismissRequest = { pendingImport = null },
                 containerColor = BgCard,
+                shape = RoundedCornerShape(FoliaTokens.RadiusSheet),
                 title = { Text("确认音源", color = TextPrimary) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -600,17 +649,17 @@ fun MusicApp() {
                             ).filterNotNull().joinToString(" · "),
                             color = TextPrimary, fontWeight = FontWeight.Bold
                         )
-                        if (pending.draft.lxPlatforms.isNotEmpty()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "支持平台：" + pending.draft.lxPlatforms.joinToString("、") { platformName(it) },
-                                color = TextMuted, fontSize = 13.sp
-                            )
-                        }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "该音源脚本将访问 ${pending.domains.size} 个域名，确认信任后再导入，确认后只放行这些域名。",
-                            color = GoldAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                            "第 2 步确认：第 3 步会自动检测，检测通过直接带你去搜歌。",
+                            color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        // Count only — no domain list / brand names in UI.
+                        Text(
+                            "该脚本声明访问 ${pending.domains.size} 个域名。确认信任后再导入，确认后只放行它声明的范围。",
+                            color = GoldAccent, fontSize = 14.sp, lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 },
@@ -671,134 +720,166 @@ private fun HomeScreen(
     }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
-                Text(
-                    "$greeting，BOSS",
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = androidx.compose.ui.text.TextStyle(brush = PinkGoldBrush)
+            // One H1 per screen; greeting is secondary text, no fixed name,
+            // no gradient title (the screen's one gradient is the primary action).
+            Column(
+                Modifier.padding(
+                    start = FoliaTokens.ScreenEdge, end = FoliaTokens.ScreenEdge,
+                    top = FoliaTokens.Space20, bottom = FoliaTokens.Space16
                 )
-                Text("今天想听点什么？", color = TextMuted, fontSize = 14.sp)
+            ) {
+                Text(
+                    "今天想听点什么？",
+                    color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(greeting, color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp)
             }
-            // Search entry capsule
+            // Search entry capsule (>=48dp touch target)
+            val searchInteraction = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(26.dp))
+                    .padding(horizontal = FoliaTokens.ScreenEdge)
+                    .heightIn(min = 56.dp)
+                    .pressScale(searchInteraction)
+                    .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
                     .background(BgCardLight)
-                    .clickable { onSearchEntry() }
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .clickable(interactionSource = searchInteraction, indication = null) { onSearchEntry() }
+                    .padding(horizontal = FoliaTokens.Space20, vertical = FoliaTokens.Space12),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Search, contentDescription = null, tint = PinkAccent)
-                Spacer(Modifier.width(10.dp))
-                Text("搜索歌曲、歌手、专辑", color = TextMuted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Filled.Search, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(FoliaTokens.Space12))
+                Text(
+                    "搜索歌曲、歌手、专辑", color = TextMuted,
+                    fontSize = 16.sp, lineHeight = 24.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(FoliaTokens.Space16))
 
-            // 随机听歌 / 热榜入口
+            if (!hasEnabledSource) {
+                // New-user first screen: 3 clear steps to the first song.
+                // The import button is this screen's single gradient.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = FoliaTokens.ScreenEdge)
+                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
+                        .background(BgCard)
+                        .padding(FoliaTokens.Space20)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ArcGoldMotif(Modifier.size(40.dp))
+                        Spacer(Modifier.width(FoliaTokens.Space12))
+                        Text(
+                            "带上你自己的音乐",
+                            color = TextPrimary, fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp, lineHeight = 28.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(FoliaTokens.Space12))
+                    Text(
+                        "1 导入你信任的 LX 脚本　2 自动检测可用性　3 搜歌播放\n本应用不提供歌曲和音源，导入前由你确认授权。",
+                        color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
+                    )
+                    Spacer(Modifier.height(FoliaTokens.Space16))
+                    Row(horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)) {
+                        GradientButton("导入文件", Modifier.weight(1f)) { onImportFile() }
+                        SecondaryButton("粘贴链接", Modifier.weight(1f)) { onImportLink() }
+                    }
+                }
+                Spacer(Modifier.height(FoliaTokens.Space16))
+            }
+
+            // Existing entries only, as large anti-mis-tap cards. Solid
+            // surfaces: random is the gradient only when no import card shows.
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
             ) {
+                val randomInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier.weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(PinkGoldBrush)
-                        .clickable(enabled = !randomLoading) { onRandom() }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .heightIn(min = 72.dp)
+                        .pressScale(randomInteraction)
+                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
+                        .background(if (hasEnabledSource) PinkGoldBrush else androidx.compose.ui.graphics.SolidColor(BgCard))
+                        .clickable(
+                            interactionSource = randomInteraction, indication = null,
+                            enabled = !randomLoading
+                        ) { onRandom() }
+                        .padding(FoliaTokens.Space16),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val onRandom = if (hasEnabledSource) OnGradient else TextPrimary
                     if (randomLoading) {
                         CircularProgressIndicator(
-                            color = Color.White, strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
+                            color = onRandom, strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp)
                         )
                     } else {
                         Icon(
                             Icons.Filled.Shuffle, contentDescription = "随机听歌",
-                            tint = Color.White, modifier = Modifier.size(24.dp)
+                            tint = if (hasEnabledSource) OnGradient else PinkAccent,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
+                    Spacer(Modifier.width(FoliaTokens.Space12))
+                    Column(Modifier.weight(1f)) {
                         Text(
                             if (randomLoading) "正在找歌…" else "随机听歌",
-                            color = Color.White, fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp, maxLines = 1, softWrap = false
+                            color = onRandom, fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp, lineHeight = 24.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "不用选，点开就听", color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 12.sp, maxLines = 1, softWrap = false
+                            "不用选，点开就听",
+                            color = if (hasEnabledSource) OnGradient else TextMuted,
+                            fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                val exploreInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier.weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
+                        .heightIn(min = 72.dp)
+                        .pressScale(exploreInteraction)
+                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
                         .background(BgCard)
-                        .clickable { onHotChart() }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .clickable(interactionSource = exploreInteraction, indication = null) { onHotChart() }
+                        .padding(FoliaTokens.Space16),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Filled.Whatshot, contentDescription = "热榜",
+                        Icons.Filled.Whatshot, contentDescription = "主题探索",
                         tint = GoldAccent, modifier = Modifier.size(24.dp)
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
+                    Spacer(Modifier.width(FoliaTokens.Space12))
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            "热榜", color = TextPrimary, fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp, maxLines = 1, softWrap = false
+                            "主题探索", color = TextPrimary, fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp, lineHeight = 24.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "大家都在听", color = TextMuted, fontSize = 12.sp,
-                            maxLines = 1, softWrap = false
+                            "按主题整理，非排行榜", color = TextMuted,
+                            fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(FoliaTokens.Space16))
 
-
-            if (!hasEnabledSource) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(BgCard)
-                        .padding(18.dp)
-                ) {
-                    Text("还没有可用的音源", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "导入一个 LX 音源脚本后，就能搜索和播放各平台歌曲。导入前由你确认授权。",
-                        color = TextMuted, fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row {
-                        GradientButton("从文件导入") { onImportFile() }
-                        Spacer(Modifier.width(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(BgCardLight)
-                                .clickable { onImportLink() }
-                                .padding(horizontal = 20.dp, vertical = 11.dp)
-                        ) {
-                            Text("粘贴链接", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-
-            // Shortcut cards
+            // Shortcut cards (existing entries, larger touch area)
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
             ) {
                 ShortcutCard(
                     icon = Icons.Filled.Favorite, title = "我喜欢", count = favoritesCount,
@@ -816,7 +897,10 @@ private fun HomeScreen(
 
             SectionTitle("为你推荐")
             if (recommended.isEmpty()) {
-                EmptyState("听几首歌后，这里会根据你的收藏和最近播放推荐")
+                EmptyState(
+                    "还没有推荐",
+                    message = "听几首歌后，这里会根据你的收藏和最近播放整理"
+                )
             }
         }
         items(recommended, key = { it.uniqueKey }) { song ->
@@ -840,17 +924,27 @@ private fun ShortcutCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .heightIn(min = 88.dp)
+            .pressScale(interaction)
+            .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
             .background(BgCard)
-            .clickable { onClick() }
-            .padding(14.dp)
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(FoliaTokens.Space16)
     ) {
         Icon(icon, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.height(8.dp))
-        Text(title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
-        Text("$count 首", color = TextMuted, fontSize = 12.sp, maxLines = 1, softWrap = false)
+        Spacer(Modifier.height(FoliaTokens.Space8))
+        Text(
+            title, color = TextPrimary, fontWeight = FontWeight.Bold,
+            fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            "$count 首", color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -880,98 +974,73 @@ private fun HotChartScreen(
 ) {
     Column(Modifier.fillMaxSize().background(BgDark)) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.Space8, vertical = FoliaTokens.Space8),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) {
+            IconButton(onClick = onClose, modifier = Modifier.size(FoliaTokens.TouchMin)) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextPrimary)
             }
-            Icon(
-                Icons.Filled.Whatshot, contentDescription = null,
-                tint = GoldAccent, modifier = Modifier.size(24.dp)
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                "热榜", color = TextPrimary, fontSize = 20.sp,
-                fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onRefresh, enabled = !loading) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新热榜", tint = TextPrimary)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "主题探索", color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "按搜索结果整理，非排行榜", color = TextMuted,
+                    fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onRefresh, enabled = !loading,
+                modifier = Modifier.size(FoliaTokens.TouchMin)
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "刷新主题探索", tint = TextPrimary)
             }
         }
         if (loading && songs.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = PinkAccent)
-                    Spacer(Modifier.height(12.dp))
-                    Text("正在加载热榜…", color = TextMuted, fontSize = 14.sp)
+                    Spacer(Modifier.height(FoliaTokens.Space12))
+                    Text(
+                        "正在整理主题歌曲…网络慢时多等一会儿", color = TextMuted,
+                        fontSize = 14.sp, lineHeight = 20.sp
+                    )
                 }
             }
         } else if (songs.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Filled.Whatshot, contentDescription = null,
-                        tint = GoldAccent, modifier = Modifier.size(44.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text("热榜暂时没有歌", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text("先导入一个 JS 音源，或检查网络后重试", color = TextMuted, fontSize = 13.sp)
-                    Spacer(Modifier.height(16.dp))
-                    GradientButton("重试") { onRefresh() }
-                }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    "主题探索暂时没有歌",
+                    message = "先导入并启用音源，或检查网络后重试",
+                    actionLabel = "重试",
+                    onAction = onRefresh
+                )
             }
         } else {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Modifier.fillMaxWidth().padding(
+                    horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8
+                ),
+                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
             ) {
                 GradientButton("全部播放", Modifier.weight(1f)) { onPlayAll() }
-                Box(
-                    modifier = Modifier.weight(1f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(BgCardLight)
-                        .clickable { onShuffle() }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Filled.Shuffle, contentDescription = null,
-                            tint = TextPrimary, modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "随机播放", color = TextPrimary, fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp, maxLines = 1, softWrap = false
-                        )
-                    }
-                }
+                SecondaryButton("随机播放", Modifier.weight(1f)) { onShuffle() }
             }
             LazyColumn(Modifier.fillMaxSize()) {
-                items(songs.withIndex().toList(), key = { it.value.uniqueKey }) { (index, song) ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${index + 1}",
-                            color = if (index < 3) PinkAccent else TextMuted,
-                            fontSize = if (index < 3) 20.sp else 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1, softWrap = false,
-                            modifier = Modifier.width(44.dp).padding(start = 12.dp)
-                        )
-                        Box(Modifier.weight(1f)) {
-                            SongRow(
-                                song = song,
-                                isFavorite = song.uniqueKey in favoriteKeys,
-                                isCurrent = song.uniqueKey == currentKey,
-                                onClick = { onPlay(song, songs) },
-                                onToggleFavorite = { onToggleFavorite(song) }
-                            )
-                        }
-                    }
+                // No rank numbers: this is themed exploration, not a chart.
+                items(songs, key = { it.uniqueKey }) { song ->
+                    SongRow(
+                        song = song,
+                        isFavorite = song.uniqueKey in favoriteKeys,
+                        isCurrent = song.uniqueKey == currentKey,
+                        onClick = { onPlay(song, songs) },
+                        onToggleFavorite = { onToggleFavorite(song) }
+                    )
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+                item { Spacer(Modifier.height(FoliaTokens.GroupGap)) }
             }
         }
     }
@@ -989,70 +1058,132 @@ private fun SearchScreen(
     onPlatformChange: (String) -> Unit,
     results: List<Song>,
     searching: Boolean,
+    notice: String?,
+    suggestion: String?,
     favoriteKeys: Set<String>,
     currentKey: String?,
-    onSearch: () -> Unit,
+    onSearch: (String?) -> Unit,
     onPlay: (Song) -> Unit,
     onToggleFavorite: (Song) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
-        // Capsule search bar
+        Text(
+            "搜索", color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1,
+            modifier = Modifier.padding(
+                start = FoliaTokens.ScreenEdge, end = FoliaTokens.ScreenEdge,
+                top = FoliaTokens.Space20
+            )
+        )
+        // Capsule search bar. Adaptive min size (not fixed): with the 1.15
+        // fontScale cap kept for Huawei, the button grows instead of clipping.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth().padding(
+                horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space16
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedTextField(
                 value = keyword,
                 onValueChange = onKeywordChange,
-                placeholder = { Text("搜索歌曲、歌手", color = TextMuted) },
+                placeholder = { Text("歌名或歌手", color = TextMuted) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = PinkAccent) },
                 singleLine = true,
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(FoliaTokens.RadiusPill),
                 colors = textFieldColors(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.weight(1f)
+                keyboardActions = KeyboardActions(onSearch = { onSearch(null) }),
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
             )
-            Spacer(Modifier.width(10.dp))
-            // Fixed size: large-font OEMs otherwise stretch it into a circle.
-            GradientButton("搜索", Modifier.width(76.dp).height(48.dp)) { onSearch() }
+            Spacer(Modifier.width(FoliaTokens.Space12))
+            GradientButton(
+                if (searching) "搜索中" else "搜索",
+                Modifier.widthIn(min = 76.dp).heightIn(min = 56.dp)
+            ) { if (!searching) onSearch(null) }
         }
 
-        // Platform chips
+        // Generic channel chips only — no platform brands in UI.
         Row(
             Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = FoliaTokens.ScreenEdge),
+            horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
         ) {
             PLATFORMS.forEach { p ->
                 Chip(label = platformName(p), selected = p == platform) { onPlatformChange(p) }
             }
         }
 
-        if (results.isEmpty() && !searching) {
+        if (notice != null && !searching) {
+            // Weak-network / no-result guidance in place; input is retained.
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12)
+                    .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
+                    .background(BgCard)
+                    .padding(FoliaTokens.Space16)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(9.dp).clip(CircleShape).background(GoldAccent)
+                    )
+                    Spacer(Modifier.width(FoliaTokens.Space8))
+                    Text(
+                        notice, color = TextPrimary, fontSize = 14.sp,
+                        lineHeight = 20.sp, modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(FoliaTokens.Space12))
+                Row(horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)) {
+                    SecondaryButton("重试", Modifier.weight(1f)) { onSearch(null) }
+                    if (!suggestion.isNullOrBlank()) {
+                        SecondaryButton("搜「$suggestion」", Modifier.weight(1f)) {
+                            onSearch(suggestion)
+                        }
+                    }
+                }
+            }
+        } else if (suggestion != null && results.isNotEmpty() && !searching) {
+            Text(
+                "已按「$suggestion」为你找到结果",
+                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                modifier = Modifier.padding(
+                    horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12
+                )
+            )
+        }
+
+        if (results.isEmpty() && !searching && notice == null) {
             SectionTitle("热门搜索")
             Row(
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = FoliaTokens.ScreenEdge),
+                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
             ) {
                 HOT_KEYWORDS.forEach { hot ->
-                    Chip(label = hot, selected = false) {
-                        onKeywordChange(hot)
-                        onSearch()
-                    }
+                    Chip(label = hot, selected = false) { onSearch(hot) }
                 }
             }
-            EmptyState("输入关键词，跨平台搜歌")
+            EmptyState(
+                "输入歌名或歌手",
+                message = "搜到后点歌曲即可播放，播放失败会自动换源重试"
+            )
         }
 
         if (searching) {
-            Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.fillMaxWidth().padding(FoliaTokens.GroupGap),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 CircularProgressIndicator(color = PinkAccent)
+                Spacer(Modifier.height(FoliaTokens.Space12))
+                Text(
+                    "正在搜索…网络慢时多等一会儿，输入不会丢",
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
+                )
             }
         }
 
@@ -1072,22 +1203,25 @@ private fun SearchScreen(
 
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .heightIn(min = FoliaTokens.TouchMin)
+            .pressScale(interaction)
+            .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
             .background(if (selected) PinkAccent else BgCardLight)
-            .clickable { onClick() }
-            .padding(horizontal = 14.dp),
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = FoliaTokens.Space16, vertical = FoliaTokens.Space8),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            color = if (selected) Color.White else TextPrimary,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) OnGradient else TextPrimary,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
-            softWrap = false
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1107,38 +1241,49 @@ private fun SourcesScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier.fillMaxWidth().padding(
+                start = FoliaTokens.ScreenEdge, end = FoliaTokens.ScreenEdge,
+                top = FoliaTokens.Space20, bottom = FoliaTokens.Space16
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("音源管理", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-            Spacer(Modifier.weight(1f))
-            if (importing) CircularProgressIndicator(color = PinkAccent, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "音源", color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (sources.isEmpty()) "导入后自动检测，检测通过就能搜歌"
+                    else "已导入 ${sources.size} 个 · 启用 ${sources.count { it.enabled }} 个",
+                    color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (importing) CircularProgressIndicator(color = PinkAccent, modifier = Modifier.size(24.dp))
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+            horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
         ) {
-            GradientButton("从文件导入", Modifier.weight(1f)) { onImportFile() }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(BgCardLight)
-                    .clickable { onImportLink() }
-                    .padding(vertical = 11.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Link, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("粘贴链接/代码", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
-                }
-            }
+            GradientButton("导入文件", Modifier.weight(1f)) { onImportFile() }
+            SecondaryButton("粘贴链接/代码", Modifier.weight(1f)) { onImportLink() }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(FoliaTokens.Space12))
 
         if (sources.isEmpty()) {
-            EmptyState("还没有音源，先导入一个 LX 音源脚本")
+            EmptyState(
+                "带上你自己的音乐",
+                message = "1 导入你信任的 LX 脚本　2 自动检测　3 搜歌播放"
+            )
+        } else if (sources.none { it.enabled }) {
+            Text(
+                "音源都已停用，打开开关或重新检测后即可搜歌。设置仍保存在本机。",
+                color = GoldAccent, fontSize = 14.sp, lineHeight = 20.sp,
+                modifier = Modifier.padding(
+                    horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8
+                )
+            )
         }
 
         LazyColumn(Modifier.fillMaxSize()) {
@@ -1147,53 +1292,64 @@ private fun SourcesScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space4)
+                        .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
                         .background(BgCard)
-                        .padding(14.dp)
+                        .padding(FoliaTokens.Space16)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         HealthDot(rate)
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(FoliaTokens.Space12))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 plugin.name.ifBlank { "未命名音源" },
-                                color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                                color = TextPrimary, fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp, lineHeight = 24.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 listOfNotNull(
                                     plugin.version.takeIf { it.isNotBlank() }?.let { "v$it" },
                                     plugin.author.takeIf { it.isNotBlank() },
-                                    plugin.kind.takeIf { it.isNotBlank() },
+                                    // Count only — no channel/brand list.
                                     if (plugin.lxPlatforms.isNotEmpty())
-                                        plugin.lxPlatforms.joinToString("/") { platformName(it) } else null,
-                                    rate?.let { "成功率 ${(it * 100).toInt()}%" } ?: "暂无播放记录"
+                                        "可用渠道 ${plugin.lxPlatforms.size} 个" else "尚未检测",
+                                    "声明域名 ${plugin.approvedDomains.size} 个",
+                                    rate?.let { "成功率 ${(it * 100).toInt()}%" } ?: "暂无播放记录",
+                                    if (plugin.enabled) "已启用" else "已停用"
                                 ).joinToString(" · "),
-                                color = TextMuted, fontSize = 12.sp,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis
+                                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                                maxLines = 3, overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Spacer(Modifier.width(FoliaTokens.Space8))
                         Switch(
                             checked = plugin.enabled,
                             onCheckedChange = { onToggle(plugin, it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
+                                checkedThumbColor = OnGradient,
                                 checkedTrackColor = PinkAccent,
+                                uncheckedThumbColor = TextMuted,
                                 uncheckedTrackColor = BgCardLight
                             )
                         )
                     }
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        Modifier.fillMaxWidth().padding(top = FoliaTokens.Space8),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = { onProbe(plugin) }) {
-                            Text("检测可用平台", color = GoldAccent, fontSize = 13.sp)
+                        TextButton(
+                            onClick = { onProbe(plugin) },
+                            modifier = Modifier.heightIn(min = FoliaTokens.TouchMin)
+                        ) {
+                            Text("检测可用性", color = GoldAccent, fontSize = 14.sp, lineHeight = 20.sp)
                         }
-                        IconButton(onClick = { onDelete(plugin) }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "删除", tint = DangerRed)
+                        IconButton(
+                            onClick = { onDelete(plugin) },
+                            modifier = Modifier.size(FoliaTokens.TouchMin)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "删除音源", tint = DangerRed)
                         }
                     }
                 }
@@ -1227,22 +1383,30 @@ private fun LibraryScreen(
     Column(Modifier.fillMaxSize()) {
         Text(
             "我的音乐",
-            color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+            color = TextPrimary, fontSize = 28.sp, lineHeight = 36.sp,
+            fontWeight = FontWeight.Bold, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                start = FoliaTokens.ScreenEdge, end = FoliaTokens.ScreenEdge,
+                top = FoliaTokens.Space20, bottom = FoliaTokens.Space16
+            )
         )
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
+            horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
         ) {
             LibrarySegment.values().forEach { seg ->
                 Chip(label = seg.label, selected = seg == segment) { onSegmentChange(seg) }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(FoliaTokens.Space12))
 
         when (segment) {
             LibrarySegment.FAVORITES -> {
-                if (favorites.isEmpty()) EmptyState("还没有收藏，点歌曲右侧的爱心收藏")
+                if (favorites.isEmpty()) EmptyState(
+                    "还没有收藏",
+                    message = "点歌曲右侧的爱心，就能把喜欢的歌留在这里"
+                )
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(favorites, key = { it.uniqueKey }) { song ->
                         SongRow(
@@ -1256,7 +1420,10 @@ private fun LibraryScreen(
                 }
             }
             LibrarySegment.HISTORY -> {
-                if (history.isEmpty()) EmptyState("还没有播放记录")
+                if (history.isEmpty()) EmptyState(
+                    "还没有播放记录",
+                    message = "播放过的歌会出现在这里，方便下次接着听"
+                )
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(history, key = { it.uniqueKey }) { song ->
                         SongRow(
@@ -1271,53 +1438,62 @@ private fun LibraryScreen(
             }
             LibrarySegment.PLAYLISTS -> {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Modifier.fillMaxWidth().padding(
+                        horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space4
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
                 ) {
                     GradientButton("新建歌单", Modifier.weight(1f)) { showCreateDialog = true }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(BgCardLight)
-                            .clickable { showImportDialog = true }
-                            .padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("导入歌单", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
-                    }
+                    SecondaryButton("导入歌单", Modifier.weight(1f)) { showImportDialog = true }
                 }
-                if (playlists.isEmpty()) EmptyState("还没有歌单，新建一个或导入歌单")
+                if (playlists.isEmpty()) EmptyState(
+                    "把第一首歌放进来",
+                    message = "新建一个歌单，或导入已有歌单"
+                )
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(playlists, key = { it.id }) { playlist ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = FoliaTokens.SongRowMinHeight)
                                 .clickable { openPlaylist = playlist }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(
+                                    horizontal = FoliaTokens.ScreenEdge,
+                                    vertical = FoliaTokens.Space8
+                                ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CoverImage(playlist.songs.firstOrNull()?.cover, size = 54.dp)
-                            Spacer(Modifier.width(12.dp))
+                            CoverImage(playlist.songs.firstOrNull()?.cover, size = 48.dp)
+                            Spacer(Modifier.width(FoliaTokens.Space12))
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     playlist.name, color = TextPrimary,
-                                    fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    fontWeight = FontWeight.Medium, fontSize = 16.sp,
+                                    lineHeight = 24.sp, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Text("${playlist.songs.size} 首", color = TextMuted, fontSize = 12.sp)
+                                Text(
+                                    "${playlist.songs.size} 首", color = TextMuted,
+                                    fontSize = 14.sp, lineHeight = 20.sp
+                                )
                             }
-                            IconButton(onClick = {
-                                if (playlist.songs.isNotEmpty()) {
-                                    onPlay(playlist.songs.first(), playlist.songs)
-                                } else onToast("歌单是空的")
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    if (playlist.songs.isNotEmpty()) {
+                                        onPlay(playlist.songs.first(), playlist.songs)
+                                    } else onToast("歌单是空的")
+                                },
+                                modifier = Modifier.size(FoliaTokens.TouchMin)
+                            ) {
                                 Icon(Icons.Filled.PlaylistPlay, contentDescription = "播放全部", tint = GoldAccent)
                             }
-                            IconButton(onClick = {
-                                onSavePlaylists(playlists.filterNot { it.id == playlist.id })
-                                onToast("已删除歌单「${playlist.name}」")
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    onSavePlaylists(playlists.filterNot { it.id == playlist.id })
+                                    onToast("已删除歌单「${playlist.name}」")
+                                },
+                                modifier = Modifier.size(FoliaTokens.TouchMin)
+                            ) {
                                 Icon(Icons.Filled.Delete, contentDescription = "删除歌单", tint = DangerRed)
                             }
                         }
@@ -1332,6 +1508,7 @@ private fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
             containerColor = BgCard,
+            shape = RoundedCornerShape(FoliaTokens.RadiusSheet),
             title = { Text("新建歌单", color = TextPrimary) },
             text = {
                 OutlinedTextField(
@@ -1372,10 +1549,14 @@ private fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showImportDialog = false },
             containerColor = BgCard,
+            shape = RoundedCornerShape(FoliaTokens.RadiusSheet),
             title = { Text("导入歌单", color = TextPrimary) },
             text = {
                 Column {
-                    Text("粘贴歌单分享链接", color = TextMuted, fontSize = 13.sp)
+                    Text(
+                        "粘贴歌单分享链接，导入失败时链接会保留，可直接重试",
+                        color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp
+                    )
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = link,
@@ -1425,15 +1606,23 @@ private fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { openPlaylist = null },
             containerColor = BgCard,
+            shape = RoundedCornerShape(FoliaTokens.RadiusSheet),
             title = {
                 Column {
-                    Text(playlist.name, color = TextPrimary, fontWeight = FontWeight.Bold)
-                    Text("${playlist.songs.size} 首", color = TextMuted, fontSize = 12.sp)
+                    Text(
+                        playlist.name, color = TextPrimary, fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp, lineHeight = 28.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "${playlist.songs.size} 首", color = TextMuted,
+                        fontSize = 13.sp, lineHeight = 18.sp
+                    )
                 }
             },
             text = {
                 if (playlist.songs.isEmpty()) {
-                    Text("歌单是空的", color = TextMuted)
+                    EmptyState("歌单是空的", message = "把第一首歌放进来")
                 } else {
                     LazyColumn(Modifier.height(360.dp)) {
                         items(playlist.songs, key = { it.uniqueKey }) { song ->
@@ -1479,48 +1668,61 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(BgCardLight)
+            .background(BgCard)
             .clickable { onOpen() }
     ) {
+        // 3dp progress; gold is reserved for the progress endpoint motif.
         LinearProgressIndicator(
             progress = {
                 if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
             },
             color = PinkAccent,
-            trackColor = Color.White.copy(alpha = 0.12f),
-            modifier = Modifier.fillMaxWidth().height(2.dp)
+            trackColor = BgCardLight,
+            modifier = Modifier.fillMaxWidth().height(3.dp)
         )
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth()
+                .heightIn(min = FoliaTokens.MiniPlayerMinHeight)
+                .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CoverImage(current.cover, size = 44.dp, corner = 22.dp)
-            Spacer(Modifier.width(10.dp))
+            CoverImage(current.cover, size = 44.dp)
+            Spacer(Modifier.width(FoliaTokens.Space12))
             Column(Modifier.weight(1f)) {
                 Text(
-                    current.title, color = TextPrimary, fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    current.artist, color = TextMuted, fontSize = 12.sp,
+                    current.title, color = TextPrimary, fontSize = 16.sp,
+                    lineHeight = 24.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    current.artist, color = TextMuted, fontSize = 14.sp,
+                    lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
             }
+            // Solid accent (not a second gradient over the page beneath).
+            val playInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(FoliaTokens.TouchMin)
+                    .pressScale(playInteraction)
                     .clip(CircleShape)
-                    .background(PinkGoldBrush)
-                    .clickable { controller.togglePlayPause() },
+                    .background(PinkAccent)
+                    .clickable(interactionSource = playInteraction, indication = null) {
+                        controller.togglePlayPause()
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (isPlaying) "暂停" else "播放",
-                    tint = Color(0xFF2A1220)
+                    tint = OnGradient,
+                    modifier = Modifier.size(28.dp)
                 )
             }
-            IconButton(onClick = { controller.next() }) {
+            IconButton(
+                onClick = { controller.next() },
+                modifier = Modifier.size(FoliaTokens.TouchMin)
+            ) {
                 Icon(Icons.Filled.SkipNext, contentDescription = "下一首", tint = TextPrimary)
             }
         }

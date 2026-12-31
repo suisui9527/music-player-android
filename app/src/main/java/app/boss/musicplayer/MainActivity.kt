@@ -34,9 +34,10 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            // Cap effective font scale: some OEMs (e.g. Huawei large-font mode)
-            // report fontScale up to ~1.5, which blows up chips/buttons and
-            // breaks fixed-height rows. 1.15 keeps text readable without overflow.
+            // Keep the 1.15 fontScale cap (Huawei large-font fix): some OEMs
+            // report fontScale up to ~1.5. Layouts use adaptive min-heights
+            // and wrapping text (no fixed-height clipping) within that cap,
+            // so large-font users get bigger targets, not truncated labels.
             val density = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides Density(

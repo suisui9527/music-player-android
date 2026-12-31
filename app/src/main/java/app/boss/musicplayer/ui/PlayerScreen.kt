@@ -5,14 +5,17 @@ import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -191,13 +194,15 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize().blur(48.dp)
                     )
                 }
+                // The player screen's single gradient: cover ambience only,
+                // 12-22% over canvas so text contrast holds (§2.2).
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.verticalGradient(
                             listOf(
-                                palettePrimary.copy(alpha = 0.55f),
-                                BgDark.copy(alpha = 0.88f),
-                                paletteSecondary.copy(alpha = 0.35f)
+                                palettePrimary.copy(alpha = 0.22f),
+                                BgDark.copy(alpha = 0.92f),
+                                paletteSecondary.copy(alpha = 0.12f)
                             )
                         )
                     )
@@ -212,7 +217,7 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize().blur(32.dp)
                     )
                 }
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
+                Box(Modifier.fillMaxSize().background(BgDark.copy(alpha = 0.72f)))
             }
             PlayerTheme.MINIMAL -> {
                 Box(Modifier.fillMaxSize().background(BgDark))
@@ -223,7 +228,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top bar: close + theme chips + quality.
@@ -233,38 +238,39 @@ fun PlayerScreen(
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
             ) {
-                IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.size(FoliaTokens.TouchMin)) {
                     Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "收起", tint = TextPrimary)
                 }
                 Row(
                     Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
                 ) {
                     PlayerTheme.values().forEach { t ->
                         val selected = t == theme
+                        val chipInteraction = remember { MutableInteractionSource() }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (selected) PinkGoldBrush
-                                    else Brush.horizontalGradient(
-                                        listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.12f))
-                                    )
-                                )
-                                .clickable { theme = t }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                .heightIn(min = FoliaTokens.TouchMin)
+                                .pressScale(chipInteraction)
+                                .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
+                                // Solid selected state; gradient is saved for
+                                // the play key / cover ambience only.
+                                .background(if (selected) PinkAccent else BgCardLight)
+                                .clickable(interactionSource = chipInteraction, indication = null) { theme = t }
+                                .padding(horizontal = FoliaTokens.Space4, vertical = FoliaTokens.Space8),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 t.label,
-                                color = if (selected) Color(0xFF2A1220) else TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) OnGradient else TextPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -273,15 +279,17 @@ fun PlayerScreen(
                     Text(
                         shortQualityLabel(quality),
                         color = GoldAccent,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
+                            .heightIn(min = FoliaTokens.TouchMin)
+                            .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
+                            .background(BgCardLight)
                             .clickable { qualityMenuOpen = true }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .padding(horizontal = FoliaTokens.Space12, vertical = FoliaTokens.Space12)
                     )
                     DropdownMenu(expanded = qualityMenuOpen, onDismissRequest = { qualityMenuOpen = false }) {
                         listOf("flac", "320k", "128k").forEach { q ->
@@ -297,7 +305,7 @@ fun PlayerScreen(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(FoliaTokens.Space16))
 
             // Disc / lyrics area (tap toggles)
             Box(
@@ -311,51 +319,71 @@ fun PlayerScreen(
                     LyricsView(
                         lines = lyrics,
                         positionMs = positionMs,
-                        accent = palettePrimary,
-                        accent2 = paletteSecondary
+                        onBackToDisc = { showLyrics = false }
                     )
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(contentAlignment = Alignment.Center) {
-                            // Vinyl disc
-                            Box(
-                                modifier = Modifier
-                                    .size(280.dp)
-                                    .rotate(rotation)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.sweepGradient(
-                                            listOf(
-                                                Color(0xFF1A1A1E), Color(0xFF333038),
-                                                Color(0xFF1A1A1E), Color(0xFF333038),
-                                                Color(0xFF1A1A1E)
-                                            )
+                    // Disc diameter: min(74% of width, remaining height, 320);
+                    // below 168 fall back to a 96dp square cover so transport
+                    // controls always survive small/landscape screens (§2.3).
+                    BoxWithConstraints(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val discSize = minOf(maxWidth * 0.74f, maxHeight - 48.dp, 320.dp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (discSize < 168.dp) {
+                                CoverImage(cover = current.cover, size = 96.dp)
+                            } else {
+                                Box(contentAlignment = Alignment.Center) {
+                                    // Vinyl: 18s/rev, rotates only while playing,
+                                    // angle is preserved on pause.
+                                    Box(
+                                        modifier = Modifier
+                                            .size(discSize)
+                                            .rotate(rotation)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.sweepGradient(
+                                                    listOf(
+                                                        Color(0xFF17171C), FoliaTokens.Overlay,
+                                                        Color(0xFF17171C), FoliaTokens.Overlay,
+                                                        Color(0xFF17171C)
+                                                    )
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CoverImage(
+                                            cover = current.cover,
+                                            size = discSize * 0.64f,
+                                            corner = discSize * 0.32f
                                         )
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CoverImage(
-                                    cover = current.cover,
-                                    size = 190.dp,
-                                    corner = 95.dp
-                                )
+                                    }
+                                    // Identity motif ring around the disc.
+                                    ArcGoldMotif(
+                                        Modifier.size(discSize + 16.dp),
+                                        arcColor = TextMuted.copy(alpha = 0.55f)
+                                    )
+                                    Box(
+                                        Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(BgDark)
+                                    )
+                                    if (loading) {
+                                        CircularProgressIndicator(color = PinkAccent)
+                                    }
+                                }
                             }
-                            Box(
-                                Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(BgDark)
+                            Spacer(Modifier.height(FoliaTokens.Space12))
+                            Text(
+                                if (loading) "正在为你准备播放，失败会自动换源重试…"
+                                else "上滑下一首 · 下滑上一首 · 点按看歌词",
+                                color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                                textAlign = TextAlign.Center, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (loading) {
-                                CircularProgressIndicator(color = PinkAccent)
-                            }
                         }
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            "上滑下一首 · 下滑上一首 · 点按看歌词",
-                            color = TextMuted, fontSize = 12.sp,
-                            maxLines = 1, softWrap = false
-                        )
                     }
                 }
             }
@@ -366,9 +394,10 @@ fun PlayerScreen(
                     Text(
                         current.title,
                         color = TextPrimary,
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        fontSize = 22.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -376,18 +405,16 @@ fun PlayerScreen(
                             .joinToString(" · "),
                         color = TextMuted,
                         fontSize = 14.sp,
-                        maxLines = 1,
+                        lineHeight = 20.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = { onToggleFavorite(current) }) {
-                    Icon(
-                        if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "收藏",
-                        tint = if (isFavorite) PinkAccent else TextMuted,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
+                FavoriteButton(
+                    isFavorite = isFavorite,
+                    onToggle = { onToggleFavorite(current) },
+                    iconSize = 28.dp
+                )
             }
 
             // Progress
@@ -408,80 +435,104 @@ fun PlayerScreen(
                     }
                 },
                 colors = SliderDefaults.colors(
-                    thumbColor = PinkAccent,
+                    thumbColor = GoldAccent,
                     activeTrackColor = PinkAccent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    inactiveTrackColor = BgCardLight
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().heightIn(min = FoliaTokens.TouchMin)
             )
             Row(Modifier.fillMaxWidth()) {
                 Text(
                     formatMs(if (scrubbing != null && durationMs > 0) (scrubbing!! * durationMs).toLong() else positionMs),
-                    color = TextMuted, fontSize = 12.sp
+                    color = TextMuted, fontSize = 13.sp, lineHeight = 18.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum")
                 )
                 Spacer(Modifier.weight(1f))
-                Text(formatMs(durationMs), color = TextMuted, fontSize = 12.sp)
+                Text(
+                    formatMs(durationMs), color = TextMuted, fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(FoliaTokens.Space8))
 
-            // Transport
+            // Transport: 64dp gradient play key (32dp glyph, dark on
+            // gradient), every other target >=48dp (§2.2/2.4).
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { controller.toggleShuffle() }) {
+                IconButton(
+                    onClick = { controller.toggleShuffle() },
+                    modifier = Modifier.size(FoliaTokens.TouchMin)
+                ) {
                     Icon(
                         Icons.Filled.Shuffle,
-                        contentDescription = "随机",
-                        tint = if (shuffle) GoldAccent else TextMuted
+                        contentDescription = if (shuffle) "随机播放开" else "随机播放关",
+                        tint = if (shuffle) GoldAccent else TextMuted,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
-                IconButton(onClick = { controller.previous() }) {
+                IconButton(
+                    onClick = { controller.previous() },
+                    modifier = Modifier.size(56.dp)
+                ) {
                     Icon(
                         Icons.Filled.SkipPrevious,
                         contentDescription = "上一首",
                         tint = TextPrimary,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(36.dp)
                     )
                 }
+                val playInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(64.dp)
+                        .pressScale(playInteraction)
                         .clip(CircleShape)
                         .background(PinkGoldBrush)
-                        .clickable { controller.togglePlayPause() },
+                        .clickable(interactionSource = playInteraction, indication = null) {
+                            controller.togglePlayPause()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(color = Color(0xFF2A1220), modifier = Modifier.size(30.dp))
+                        CircularProgressIndicator(color = OnGradient, modifier = Modifier.size(30.dp))
                     } else {
                         Icon(
                             if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (isPlaying) "暂停" else "播放",
-                            tint = Color(0xFF2A1220),
-                            modifier = Modifier.size(40.dp)
+                            tint = OnGradient,
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
-                IconButton(onClick = { controller.next() }) {
+                IconButton(
+                    onClick = { controller.next() },
+                    modifier = Modifier.size(56.dp)
+                ) {
                     Icon(
                         Icons.Filled.SkipNext,
                         contentDescription = "下一首",
                         tint = TextPrimary,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(36.dp)
                     )
                 }
-                IconButton(onClick = { controller.toggleRepeatOne() }) {
+                IconButton(
+                    onClick = { controller.toggleRepeatOne() },
+                    modifier = Modifier.size(FoliaTokens.TouchMin)
+                ) {
                     Icon(
                         if (repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        contentDescription = "单曲循环",
-                        tint = if (repeatOne) GoldAccent else TextMuted
+                        contentDescription = if (repeatOne) "单曲循环开" else "单曲循环关",
+                        tint = if (repeatOne) GoldAccent else TextMuted,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(FoliaTokens.Space20))
         }
     }
 }
@@ -490,11 +541,25 @@ fun PlayerScreen(
 private fun LyricsView(
     lines: List<app.boss.musicplayer.model.LyricLine>,
     positionMs: Long,
-    accent: Color,
-    accent2: Color
+    onBackToDisc: () -> Unit
 ) {
     if (lines.isEmpty()) {
-        Text("暂无歌词", color = TextMuted, fontSize = 15.sp)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ArcGoldMotif(Modifier.size(64.dp))
+            Spacer(Modifier.height(FoliaTokens.Space16))
+            Text(
+                "这首歌还没有同步歌词", color = TextPrimary,
+                fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(FoliaTokens.Space8))
+            Text(
+                "播放不受影响", color = TextMuted,
+                fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(FoliaTokens.Space16))
+            SecondaryButton("返回唱片") { onBackToDisc() }
+        }
         return
     }
     val posSec = positionMs / 1000.0
@@ -513,46 +578,42 @@ private fun LyricsView(
             runCatching { listState.animateScrollToItem(0) }
         }
     }
+    // Current 26/38 semibold, neighbours 18/28 solid secondary (no stacked
+    // alpha), left-aligned so long lines wrap readably (§2.2). The gold dot
+    // marks the current line; no extra gradient on this screen.
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize().padding(horizontal = FoliaTokens.Space4),
+        verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space16)
     ) {
         itemsIndexed(lines) { index, line ->
             if (index == currentIndex) {
-                // Karaoke fill: gradient stops sweep across the current line
-                // in proportion to progress toward the next line's timestamp.
-                val start = line.timeSec
-                val end = lines.getOrNull(index + 1)?.timeSec ?: (start + 4.0)
-                val fraction = if (end > start) {
-                    ((posSec - start) / (end - start)).toFloat().coerceIn(0f, 1f)
-                } else 1f
-                val brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0f to accent,
-                        fraction.coerceIn(0.001f, 0.999f) to accent2,
-                        fraction.coerceIn(0.002f, 1f) to Color.White.copy(alpha = 0.45f),
-                        1f to Color.White.copy(alpha = 0.45f)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(9.dp).clip(CircleShape).background(GoldAccent)
                     )
-                )
-                Text(
-                    line.text,
-                    style = TextStyle(
-                        brush = brush,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    Spacer(Modifier.size(FoliaTokens.Space12))
+                    Text(
+                        line.text,
+                        color = TextPrimary,
+                        fontSize = 26.sp,
+                        lineHeight = 38.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             } else {
                 Text(
                     line.text,
-                    color = TextMuted.copy(alpha = 0.75f),
-                    fontSize = 16.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                    color = TextMuted,
+                    fontSize = 18.sp,
+                    lineHeight = 28.sp,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth().padding(start = 21.dp)
                 )
             }
         }
