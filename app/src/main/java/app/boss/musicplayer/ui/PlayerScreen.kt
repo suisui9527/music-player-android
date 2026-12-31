@@ -58,8 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -112,6 +112,7 @@ fun PlayerScreen(
     val positionMs by controller.positionMs.collectAsState()
     val durationMs by controller.durationMs.collectAsState()
     val lyrics by controller.lyrics.collectAsState()
+    val lyricsLoading by controller.lyricsLoading.collectAsState()
     val quality by controller.quality.collectAsState()
     val shuffle by controller.shuffle.collectAsState()
     val repeatOne by controller.repeatOne.collectAsState()
@@ -132,7 +133,6 @@ fun PlayerScreen(
     // Palette colours from the cover; pink/gold fallback.
     val context = LocalContext.current
     var palettePrimary by remember(current.uniqueKey) { mutableStateOf(PinkAccent) }
-    var paletteSecondary by remember(current.uniqueKey) { mutableStateOf(GoldAccent) }
     LaunchedEffect(current.uniqueKey, current.cover) {
         val cover = current.cover
         if (cover.isNullOrBlank()) return@LaunchedEffect
@@ -142,8 +142,6 @@ fun PlayerScreen(
         } ?: return@LaunchedEffect
         palette.vibrantSwatch?.rgb?.let { palettePrimary = Color(it) }
             ?: palette.dominantSwatch?.rgb?.let { palettePrimary = Color(it) }
-        palette.lightVibrantSwatch?.rgb?.let { paletteSecondary = Color(it) }
-            ?: palette.mutedSwatch?.rgb?.let { paletteSecondary = Color(it) }
     }
 
     // Disc rotation: advances only while playing.
@@ -208,17 +206,12 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxSize().blur(48.dp)
                     )
                 }
-                // The player screen's single gradient: cover ambience only,
-                // 12-22% over canvas so text contrast holds (§2.2).
+                // Solid low-contrast cover tint over the blurred cover:
+                // the play key below is this screen's only UI gradient
+                // (review §5.1-1). Mostly canvas, so text contrast holds.
                 Box(
                     Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            listOf(
-                                palettePrimary.copy(alpha = 0.22f),
-                                BgDark.copy(alpha = 0.92f),
-                                paletteSecondary.copy(alpha = 0.12f)
-                            )
-                        )
+                        lerp(BgDark, palettePrimary, 0.12f).copy(alpha = 0.92f)
                     )
                 )
             }
@@ -246,8 +239,8 @@ fun PlayerScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top bar: close + theme chips + quality. One row at normal
-            // font; at large font the theme chips move to their own row
-            // so nothing squeezes or truncates.
+            // font; from the stacking threshold (1.15) up, the theme
+            // chips move to their own row so nothing squeezes/truncates.
             val closeButton: @Composable () -> Unit = {
                 IconButton(
                     onClick = onClose,
@@ -272,8 +265,8 @@ fun PlayerScreen(
                                 .heightIn(min = FoliaTokens.TouchMin)
                                 .pressScale(chipInteraction)
                                 .clip(RoundedCornerShape(FoliaTokens.RadiusPill))
-                                // Solid selected state; gradient is saved for
-                                // the play key / cover ambience only.
+                                // Solid selected state; the screen's one
+                                // gradient is saved for the play key only.
                                 .background(if (selected) PinkAccent else BgCardLight)
                                 .selectable(
                                     selected = selected,
@@ -328,7 +321,7 @@ fun PlayerScreen(
                     }
                 }
             }
-            if (LocalDensity.current.fontScale >= 1.3f) {
+            if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
                 Column(Modifier.fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -366,6 +359,7 @@ fun PlayerScreen(
                 if (showLyrics) {
                     LyricsView(
                         lines = lyrics,
+                        isLoading = lyricsLoading,
                         positionMs = positionMs,
                         onBackToDisc = { showLyrics = false }
                     )
@@ -390,15 +384,9 @@ fun PlayerScreen(
                                             .size(discSize)
                                             .rotate(rotation)
                                             .clip(CircleShape)
-                                            .background(
-                                                Brush.sweepGradient(
-                                                    listOf(
-                                                        Color(0xFF17171C), FoliaTokens.Overlay,
-                                                        Color(0xFF17171C), FoliaTokens.Overlay,
-                                                        Color(0xFF17171C)
-                                                    )
-                                                )
-                                            ),
+                                            // Solid vinyl; no sweep gradient
+                                            // competing with the play key.
+                                            .background(Color(0xFF17171C)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         CoverImage(
@@ -610,15 +598,29 @@ fun PlayerScreen(
 @Composable
 private fun LyricsView(
     lines: List<app.boss.musicplayer.model.LyricLine>,
+    isLoading: Boolean,
     positionMs: Long,
     onBackToDisc: () -> Unit
 ) {
     if (lines.isEmpty()) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ArcGoldMotif(Modifier.size(64.dp))
+        // Request still in progress reads as loading; the no-lyric
+        // state is only for a completed request that came back empty
+        // (review §5.1-2), never as a placeholder while waiting.
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.semantics {
+                stateDescription = if (isLoading) "歌词加载中" else "暂无同步歌词"
+            }
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(color = PinkAccent, modifier = Modifier.size(40.dp))
+            } else {
+                ArcGoldMotif(Modifier.size(64.dp))
+            }
             Spacer(Modifier.height(FoliaTokens.Space16))
             Text(
-                "这首歌还没有同步歌词", color = TextPrimary,
+                if (isLoading) "歌词加载中…" else "这首歌还没有同步歌词",
+                color = TextPrimary,
                 fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center
             )

@@ -62,6 +62,13 @@ class PlayerController(
     private val _lyrics = MutableStateFlow<List<LyricLine>>(emptyList())
     val lyrics: StateFlow<List<LyricLine>> = _lyrics.asStateFlow()
 
+    // True from track start until the lyric request for that track has
+    // completed (hit, empty, or failed). The lyric page shows loading
+    // while this is true and only shows the no-lyric state once a
+    // completed request came back empty (review §5.1-2).
+    private val _lyricsLoading = MutableStateFlow(false)
+    val lyricsLoading: StateFlow<Boolean> = _lyricsLoading.asStateFlow()
+
     private val _quality = MutableStateFlow("320k")
     val quality: StateFlow<String> = _quality.asStateFlow()
 
@@ -74,12 +81,24 @@ class PlayerController(
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
+    // True when the current track terminally failed to resolve/play and
+    // playback stopped on it, so its row reads 暂无音源 rather than the
+    // misleading 已暂停. Cleared on every new track attempt.
+    private val _currentUnavailable = MutableStateFlow(false)
+    val currentUnavailable: StateFlow<Boolean> = _currentUnavailable.asStateFlow()
+
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
 
     private var currentIndex: Int = -1
     private var consecutiveFailures: Int = 0
     private var resolveJob: Job? = null
+
+    // Bumped on every track start; async work for a track only
+    // publishes lyric results / clears loading flags if it is still
+    // the latest track, so a slow request for a skipped track cannot
+    // clear or overwrite the new track's state.
+    private var trackGeneration: Int = 0
 
     // 下 5 首预加载缓存：只缓存链接/歌词/封面，不存音频文件，10 分钟过期
     private data class PreloadEntry(
@@ -108,6 +127,9 @@ class PlayerController(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying.value = isPlaying
+            // Actually playing again (e.g. retry after a failure) means
+            // the current track is no longer unavailable.
+            if (isPlaying) _currentUnavailable.value = false
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -223,18 +245,29 @@ class PlayerController(
         val song = _current.value ?: return
         val pos = PlayerHolder.player?.currentPosition ?: 0L
         emitToast("音质切换：${qualityLabel(quality)}")
+        // Cancelling resolveJob can cancel a track start before its
+        // lyric fetch began; if lyrics are still loading afterwards,
+        // (re)start the fetch so the loading state cannot stick.
+        val generation = trackGeneration
         resolveJob?.cancel()
         resolveJob = scope.launch {
             val resolved = resolve(song)
             if (resolved == null) {
                 emitToast("该音质获取失败，保持当前播放")
+                if (_lyricsLoading.value) fetchLyric(song, generation)
                 return@launch
             }
-            val player = ensurePlayer() ?: return@launch
+            val player = ensurePlayer() ?: run {
+                if (_lyricsLoading.value) fetchLyric(song, generation)
+                return@launch
+            }
             player.setMediaItem(mediaItem(resolved.first, resolved.second))
             player.prepare()
             if (pos > 0) player.seekTo(pos)
             player.play()
+            if (_lyricsLoading.value && _lyrics.value.isEmpty()) {
+                fetchLyric(resolved.first, generation)
+            }
         }
     }
 
@@ -249,19 +282,29 @@ class PlayerController(
 
     private fun startCurrent() {
         val song = _queue.value.getOrNull(currentIndex) ?: return
+        val generation = ++trackGeneration
         _current.value = song
+        _currentUnavailable.value = false
         _lyrics.value = emptyList()
+        // Loading from the moment the track changes, not from when the
+        // lyric fetch eventually starts after URL resolution.
+        _lyricsLoading.value = true
+        _loading.value = true
         _positionMs.value = 0L
         _durationMs.value = if (song.durationSec > 0) song.durationSec * 1000L else 0L
         resolveJob?.cancel()
         resolveJob = scope.launch {
-            _loading.value = true
             try {
                 val hit = preloadCache.remove(song.uniqueKey)
                     ?.takeIf { it.expiresAt > System.currentTimeMillis() && it.quality == _quality.value }
                 val resolved = if (hit != null) hit.song to hit.url else resolve(song)
                 if (resolved == null) {
+                    // No lyric fetch will start for this track; the
+                    // request is complete-empty. Guarded: handleFailure
+                    // may advance to the next track, whose loading
+                    // state must not be cleared by this one.
                     handleFailure("《${song.title}》暂无音源")
+                    if (generation == trackGeneration) _lyricsLoading.value = false
                     return@launch
                 }
                 val (playSong, url) = resolved
@@ -274,6 +317,7 @@ class PlayerController(
                 val player = ensurePlayer()
                 if (player == null) {
                     handleFailure("播放器启动失败")
+                    if (generation == trackGeneration) _lyricsLoading.value = false
                     return@launch
                 }
                 player.setMediaItem(mediaItem(playSong, url))
@@ -281,14 +325,17 @@ class PlayerController(
                 player.play()
                 consecutiveFailures = 0
                 scope.launch { runCatching { store.addHistory(playSong) } }
-                if (hit != null && hit.lyrics.isNotEmpty()) {
-                    _lyrics.value = hit.lyrics
-                } else {
-                    fetchLyric(playSong)
+                if (generation == trackGeneration) {
+                    if (hit != null && hit.lyrics.isNotEmpty()) {
+                        _lyrics.value = hit.lyrics
+                        _lyricsLoading.value = false
+                    } else {
+                        fetchLyric(playSong, generation)
+                    }
                 }
                 schedulePreload()
             } finally {
-                _loading.value = false
+                if (generation == trackGeneration) _loading.value = false
             }
         }
     }
@@ -298,6 +345,7 @@ class PlayerController(
         if (consecutiveFailures >= 3 || _queue.value.size <= 1) {
             emitToast("$message。已自动换源/换音质重试仍失败，先停在这里，检查网络后点播放重试")
             _isPlaying.value = false
+            _currentUnavailable.value = true
             consecutiveFailures = 0
         } else {
             emitToast("$message，已自动重试，继续下一首")
@@ -440,14 +488,25 @@ class PlayerController(
         }
     }
 
-    private fun fetchLyric(song: Song) {
+    private fun fetchLyric(song: Song, generation: Int) {
         scope.launch {
-            val source = candidateSources(song).firstOrNull() ?: return@launch
-            val lrc = runCatching {
-                withContext(Dispatchers.IO) { engine.lyric(source, song) }
-            }.getOrNull()
-            if (!lrc.isNullOrBlank() && _current.value?.uniqueKey == song.uniqueKey) {
-                _lyrics.value = runCatching { LrcParser.parse(lrc) }.getOrDefault(emptyList())
+            try {
+                val source = candidateSources(song).firstOrNull() ?: return@launch
+                val lrc = runCatching {
+                    withContext(Dispatchers.IO) { engine.lyric(source, song) }
+                }.getOrNull()
+                if (generation == trackGeneration) {
+                    // Completed request: publish whatever came back,
+                    // including empty (blank/failed/unparseable), so the
+                    // page can leave the loading state for no-lyric.
+                    _lyrics.value = if (!lrc.isNullOrBlank()) {
+                        runCatching { LrcParser.parse(lrc) }.getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
+                }
+            } finally {
+                if (generation == trackGeneration) _lyricsLoading.value = false
             }
         }
     }

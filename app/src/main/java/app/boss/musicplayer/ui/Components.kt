@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -104,6 +106,11 @@ object FoliaTokens {
     val TouchMin = 48.dp
     val SongRowMinHeight = 68.dp
     val MiniPlayerMinHeight = 64.dp
+
+    // Stack side-by-side layouts from 1.15 up: the 1.15-1.29 range is
+    // already too narrow for paired cards/buttons on a 360dp screen, so
+    // it gets the same stacked layout as large fonts (review §5.1-4).
+    const val StackFontScale = 1.15f
 
     // Motion: A enter/return, B exit, C same-layer switch (§2.4).
     val EaseEnter = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -279,29 +286,37 @@ fun SongRow(
     song: Song,
     isFavorite: Boolean,
     isCurrent: Boolean = false,
-    // Only meaningful with isCurrent: playing vs paused must look and
-    // read differently (a paused row is never announced as playing).
+    // Only meaningful with isCurrent. The four current-row states must
+    // look and read differently (review §5.1-5): a loading row is never
+    // announced with the previous playing/paused value, a failed row
+    // reads 暂无音源 instead of 已暂停, and a paused row is never
+    // announced as playing. Priority: loading > unavailable > playing.
     isPlaying: Boolean = false,
+    isLoading: Boolean = false,
+    isUnavailable: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val largeFont = LocalDensity.current.fontScale >= 1.3f
+    val largeFont = LocalDensity.current.fontScale >= FoliaTokens.StackFontScale
     val statusLabel = when {
-        isCurrent && isPlaying -> "正在播放"
-        isCurrent -> "已暂停"
-        else -> null
+        !isCurrent -> null
+        isLoading -> "加载中"
+        isUnavailable -> "暂无音源"
+        isPlaying -> "正在播放"
+        else -> "已暂停"
+    }
+    val statusColor = when (statusLabel) {
+        "加载中", "正在播放" -> FoliaTokens.Gold
+        "暂无音源" -> FoliaTokens.Error
+        else -> FoliaTokens.Accent
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = FoliaTokens.SongRowMinHeight)
             .background(
-                when {
-                    isCurrent && isPlaying -> FoliaTokens.Gold.copy(alpha = 0.10f)
-                    isCurrent -> FoliaTokens.Accent.copy(alpha = 0.10f)
-                    else -> Color.Transparent
-                }
+                if (isCurrent) statusColor.copy(alpha = 0.10f) else Color.Transparent
             )
             .pressScale(interaction)
             .clickable(interactionSource = interaction, indication = null) { onClick() }
@@ -319,12 +334,28 @@ fun SongRow(
                     contentAlignment = Alignment.Center
                 ) {
                     // Decorative: the status text/semantics below carry
-                    // playing vs paused for screen readers.
-                    Icon(
-                        if (isPlaying) Icons.Filled.GraphicEq else Icons.Filled.Pause,
-                        contentDescription = null,
-                        tint = if (isPlaying) FoliaTokens.Gold else FoliaTokens.Accent
-                    )
+                    // the state for screen readers.
+                    when (statusLabel) {
+                        "加载中" -> CircularProgressIndicator(
+                            color = statusColor, strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        "暂无音源" -> Icon(
+                            Icons.Filled.MusicOff,
+                            contentDescription = null,
+                            tint = statusColor
+                        )
+                        "正在播放" -> Icon(
+                            Icons.Filled.GraphicEq,
+                            contentDescription = null,
+                            tint = statusColor
+                        )
+                        else -> Icon(
+                            Icons.Filled.Pause,
+                            contentDescription = null,
+                            tint = statusColor
+                        )
+                    }
                 }
             }
         }
@@ -341,11 +372,7 @@ fun SongRow(
         ) {
             Text(
                 song.title,
-                color = when {
-                    isCurrent && isPlaying -> FoliaTokens.Gold
-                    isCurrent -> FoliaTokens.Accent
-                    else -> FoliaTokens.TextPrimary
-                },
+                color = if (isCurrent) statusColor else FoliaTokens.TextPrimary,
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
@@ -363,15 +390,15 @@ fun SongRow(
             if (statusLabel != null) {
                 Text(
                     statusLabel,
-                    color = if (isPlaying) FoliaTokens.Gold else FoliaTokens.Accent,
+                    color = statusColor,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
-        // At large font scales the duration yields its width to the title
-        // instead of squeezing it into truncation.
+        // From the stacking threshold up, the duration yields its width
+        // to the title instead of squeezing it into truncation.
         if (song.durationSec > 0 && !largeFont) {
             Spacer(Modifier.width(FoliaTokens.Space8))
             Text(
@@ -518,8 +545,9 @@ fun SecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> 
 }
 
 /**
- * Two actions side by side at normal font scale, stacked full-width at
- * large font scale (>=1.3) so labels wrap/stack instead of truncating.
+ * Two actions side by side at normal font scale, stacked full-width
+ * from [FoliaTokens.StackFontScale] up so labels wrap/stack instead of
+ * truncating in the 1.15-1.29 intermediate range too.
  * Exactly one of the pair is the gradient primary unless [primaryGradient]
  * is false (both secondary, e.g. search retry + suggestion).
  */
@@ -532,7 +560,7 @@ fun AdaptivePairedButtons(
     secondaryText: String? = null,
     onSecondary: (() -> Unit)? = null
 ) {
-    val stack = LocalDensity.current.fontScale >= 1.3f
+    val stack = LocalDensity.current.fontScale >= FoliaTokens.StackFontScale
     if (stack || secondaryText == null || onSecondary == null) {
         Column(modifier) {
             if (primaryGradient) {

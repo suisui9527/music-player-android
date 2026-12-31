@@ -143,6 +143,8 @@ fun MusicApp() {
     val health by store.health.collectAsState()
     val currentSong by controller.current.collectAsState()
     val isPlaying by controller.isPlaying.collectAsState()
+    val currentLoading by controller.loading.collectAsState()
+    val currentUnavailable by controller.currentUnavailable.collectAsState()
 
     var tab by remember { mutableStateOf(Tab.HOME) }
     var librarySegment by remember { mutableStateOf(LibrarySegment.FAVORITES) }
@@ -478,6 +480,8 @@ fun MusicApp() {
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
                             currentIsPlaying = isPlaying,
+                            currentIsLoading = currentLoading,
+                            currentIsUnavailable = currentUnavailable,
                             randomLoading = randomLoading,
                             onRandom = ::playRandom,
                             onHotChart = {
@@ -508,6 +512,8 @@ fun MusicApp() {
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
                             currentIsPlaying = isPlaying,
+                            currentIsLoading = currentLoading,
+                            currentIsUnavailable = currentUnavailable,
                             hasEnabledSource = sources.any { it.enabled },
                             onGoSources = { tab = Tab.SOURCES },
                             onSearch = { kw -> doSearch(kw) },
@@ -583,6 +589,8 @@ fun MusicApp() {
                             favoriteKeys = favoriteKeys,
                             currentKey = currentSong?.uniqueKey,
                             currentIsPlaying = isPlaying,
+                            currentIsLoading = currentLoading,
+                            currentIsUnavailable = currentUnavailable,
                             onPlay = { song, queue -> controller.play(song, queue) },
                             onToggleFavorite = ::toggleFavorite,
                             onSavePlaylists = { updated ->
@@ -601,6 +609,8 @@ fun MusicApp() {
                     favoriteKeys = favoriteKeys,
                     currentKey = currentSong?.uniqueKey,
                     currentIsPlaying = isPlaying,
+                    currentIsLoading = currentLoading,
+                    currentIsUnavailable = currentUnavailable,
                     hasEnabledSource = sources.any { it.enabled },
                     onGoSources = { showHotChart = false; tab = Tab.SOURCES },
                     onClose = { showHotChart = false },
@@ -738,6 +748,8 @@ private fun HomeScreen(
     favoriteKeys: Set<String>,
     currentKey: String?,
     currentIsPlaying: Boolean,
+    currentIsLoading: Boolean,
+    currentIsUnavailable: Boolean,
     randomLoading: Boolean,
     onRandom: () -> Unit,
     onHotChart: () -> Unit,
@@ -838,7 +850,7 @@ private fun HomeScreen(
 
             // Random / explore need an enabled source; with none they are
             // hidden rather than offered as dead ends (onboarding above is
-            // the one gradient). At large font the cards stack full-width.
+            // the one gradient). From fontScale 1.15 the cards stack.
             if (hasEnabledSource) {
                 val randomCard: @Composable (Modifier) -> Unit = { cardModifier ->
                     val randomInteraction = remember { MutableInteractionSource() }
@@ -911,7 +923,7 @@ private fun HomeScreen(
                         }
                     }
                 }
-                if (LocalDensity.current.fontScale >= 1.3f) {
+                if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
                         verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
@@ -931,8 +943,8 @@ private fun HomeScreen(
                 Spacer(Modifier.height(FoliaTokens.Space16))
             }
 
-            // Shortcut cards; stacked full-width at large font so the
-            // three labels/counts never squeeze or truncate.
+            // Shortcut cards; stacked full-width from fontScale 1.15 so
+            // the three labels/counts never squeeze or truncate.
             val shortcutCards: @Composable (Modifier) -> Unit = { cardModifier ->
                 ShortcutCard(
                     icon = Icons.Filled.Favorite, title = "我喜欢",
@@ -947,7 +959,7 @@ private fun HomeScreen(
                     count = playlistsCount, unit = "个", modifier = cardModifier
                 ) { onShortcut(LibrarySegment.PLAYLISTS) }
             }
-            if (LocalDensity.current.fontScale >= 1.3f) {
+            if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = FoliaTokens.ScreenEdge),
                     verticalArrangement = Arrangement.spacedBy(FoliaTokens.Space12)
@@ -973,6 +985,8 @@ private fun HomeScreen(
                 isFavorite = song.uniqueKey in favoriteKeys,
                 isCurrent = song.uniqueKey == currentKey,
                 isPlaying = currentIsPlaying,
+                isLoading = currentIsLoading,
+                isUnavailable = currentIsUnavailable,
                 onClick = { onPlay(song, recommended) },
                 onToggleFavorite = { onToggleFavorite(song) }
             )
@@ -1030,6 +1044,8 @@ private fun HotChartScreen(
     favoriteKeys: Set<String>,
     currentKey: String?,
     currentIsPlaying: Boolean,
+    currentIsLoading: Boolean,
+    currentIsUnavailable: Boolean,
     hasEnabledSource: Boolean,
     onGoSources: () -> Unit,
     onClose: () -> Unit,
@@ -1112,6 +1128,8 @@ private fun HotChartScreen(
                         isFavorite = song.uniqueKey in favoriteKeys,
                         isCurrent = song.uniqueKey == currentKey,
                         isPlaying = currentIsPlaying,
+                        isLoading = currentIsLoading,
+                        isUnavailable = currentIsUnavailable,
                         onClick = { onPlay(song, songs) },
                         onToggleFavorite = { onToggleFavorite(song) }
                     )
@@ -1141,6 +1159,8 @@ private fun SearchScreen(
     favoriteKeys: Set<String>,
     currentKey: String?,
     currentIsPlaying: Boolean,
+    currentIsLoading: Boolean,
+    currentIsUnavailable: Boolean,
     hasEnabledSource: Boolean,
     onGoSources: () -> Unit,
     onSearch: (String?) -> Unit,
@@ -1157,8 +1177,8 @@ private fun SearchScreen(
                 top = FoliaTokens.Space20
             )
         )
-        // Capsule search bar; at large font the search button stacks
-        // full-width below the field instead of squeezing it.
+        // Capsule search bar; from fontScale 1.15 the search button
+        // stacks full-width below the field instead of squeezing it.
         val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
             OutlinedTextField(
                 value = keyword,
@@ -1188,7 +1208,7 @@ private fun SearchScreen(
                 ) { if (!searching) onSearch(null) }
             }
         }
-        if (LocalDensity.current.fontScale >= 1.3f) {
+        if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
             Column(
                 Modifier.fillMaxWidth().padding(
                     horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space16
@@ -1342,6 +1362,8 @@ private fun SearchScreen(
                     isFavorite = song.uniqueKey in favoriteKeys,
                     isCurrent = song.uniqueKey == currentKey,
                     isPlaying = currentIsPlaying,
+                    isLoading = currentIsLoading,
+                    isUnavailable = currentIsUnavailable,
                     onClick = { onPlay(song) },
                     onToggleFavorite = { onToggleFavorite(song) }
                 )
@@ -1529,6 +1551,8 @@ private fun LibraryScreen(
     favoriteKeys: Set<String>,
     currentKey: String?,
     currentIsPlaying: Boolean,
+    currentIsLoading: Boolean,
+    currentIsUnavailable: Boolean,
     onPlay: (Song, List<Song>) -> Unit,
     onToggleFavorite: (Song) -> Unit,
     onSavePlaylists: (List<Playlist>) -> Unit,
@@ -1575,6 +1599,8 @@ private fun LibraryScreen(
                             isFavorite = true,
                             isCurrent = song.uniqueKey == currentKey,
                             isPlaying = currentIsPlaying,
+                            isLoading = currentIsLoading,
+                            isUnavailable = currentIsUnavailable,
                             onClick = { onPlay(song, favorites) },
                             onToggleFavorite = { onToggleFavorite(song) }
                         )
@@ -1593,6 +1619,8 @@ private fun LibraryScreen(
                             isFavorite = song.uniqueKey in favoriteKeys,
                             isCurrent = song.uniqueKey == currentKey,
                             isPlaying = currentIsPlaying,
+                            isLoading = currentIsLoading,
+                            isUnavailable = currentIsUnavailable,
                             onClick = { onPlay(song, history) },
                             onToggleFavorite = { onToggleFavorite(song) }
                         )
@@ -1794,6 +1822,8 @@ private fun LibraryScreen(
                                 isFavorite = song.uniqueKey in favoriteKeys,
                                 isCurrent = song.uniqueKey == currentKey,
                                 isPlaying = currentIsPlaying,
+                                isLoading = currentIsLoading,
+                                isUnavailable = currentIsUnavailable,
                                 onClick = { onPlay(song, playlist.songs) },
                                 onToggleFavorite = { onToggleFavorite(song) }
                             )
