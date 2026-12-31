@@ -9,7 +9,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import app.boss.musicplayer.ui.BgDark
 import app.boss.musicplayer.ui.MusicApp
@@ -31,8 +34,19 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            Surface(modifier = Modifier.fillMaxSize(), color = BgDark) {
-                MusicApp()
+            // Cap effective font scale: some OEMs (e.g. Huawei large-font mode)
+            // report fontScale up to ~1.5, which blows up chips/buttons and
+            // breaks fixed-height rows. 1.15 keeps text readable without overflow.
+            val density = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides Density(
+                    density = density.density,
+                    fontScale = density.fontScale.coerceAtMost(1.15f)
+                )
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = BgDark) {
+                    MusicApp()
+                }
             }
         }
     }

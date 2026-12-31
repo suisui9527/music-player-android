@@ -669,7 +669,7 @@ private fun HomeScreen(
             ) {
                 Icon(Icons.Filled.Search, contentDescription = null, tint = PinkAccent)
                 Spacer(Modifier.width(10.dp))
-                Text("搜索歌曲、歌手、专辑", color = TextMuted, fontSize = 15.sp)
+                Text("搜索歌曲、歌手、专辑", color = TextMuted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(16.dp))
 
@@ -764,7 +764,7 @@ private fun HomeScreen(
                                 .clickable { onImportLink() }
                                 .padding(horizontal = 20.dp, vertical = 11.dp)
                         ) {
-                            Text("粘贴链接", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("粘贴链接", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -825,8 +825,8 @@ private fun ShortcutCard(
     ) {
         Icon(icon, contentDescription = null, tint = PinkAccent, modifier = Modifier.size(24.dp))
         Spacer(Modifier.height(8.dp))
-        Text(title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        Text("$count 首", color = TextMuted, fontSize = 12.sp)
+        Text(title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
+        Text("$count 首", color = TextMuted, fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -990,7 +990,8 @@ private fun SearchScreen(
                 modifier = Modifier.weight(1f)
             )
             Spacer(Modifier.width(10.dp))
-            GradientButton("搜索") { onSearch() }
+            // Fixed size: large-font OEMs otherwise stretch it into a circle.
+            GradientButton("搜索", Modifier.width(76.dp).height(48.dp)) { onSearch() }
         }
 
         // Platform chips
@@ -1049,10 +1050,12 @@ private fun SearchScreen(
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
+            .height(36.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(if (selected) PinkAccent else BgCardLight)
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 7.dp)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             label,
@@ -1083,7 +1086,7 @@ private fun SourcesScreen(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("音源管理", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("音源管理", color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             Spacer(Modifier.weight(1f))
             if (importing) CircularProgressIndicator(color = PinkAccent, modifier = Modifier.size(20.dp))
         }
@@ -1104,7 +1107,7 @@ private fun SourcesScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Link, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("粘贴链接/代码", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("粘贴链接/代码", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1257,7 +1260,7 @@ private fun LibraryScreen(
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("导入歌单", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("导入歌单", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false)
                     }
                 }
                 if (playlists.isEmpty()) EmptyState("还没有歌单，新建一个或导入歌单")
