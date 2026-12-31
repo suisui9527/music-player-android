@@ -475,17 +475,9 @@ fun MusicApp() {
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "该音源脚本将访问以下域名，确认信任后再导入：",
+                            "该音源脚本将访问 ${pending.domains.size} 个域名，确认信任后再导入，确认后只放行这些域名。",
                             color = GoldAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold
                         )
-                        Spacer(Modifier.height(6.dp))
-                        if (pending.domains.isEmpty()) {
-                            Text("（未检测到外部域名）", color = TextMuted, fontSize = 13.sp)
-                        } else {
-                            pending.domains.forEach { domain ->
-                                Text("• $domain", color = TextPrimary, fontSize = 13.sp)
-                            }
-                        }
                     }
                 },
                 confirmButton = {
@@ -580,7 +572,7 @@ private fun HomeScreen(
                     Text("还没有可用的音源", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "导入一个 LX 音源脚本后，就能搜索和播放各平台歌曲。导入前会列出脚本要访问的域名，由你确认。",
+                        "导入一个 LX 音源脚本后，就能搜索和播放各平台歌曲。导入前由你确认授权。",
                         color = TextMuted, fontSize = 13.sp
                     )
                     Spacer(Modifier.height(14.dp))
