@@ -956,10 +956,10 @@ private fun LibraryScreen(
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("导入网易云歌单", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("导入歌单", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
-                if (playlists.isEmpty()) EmptyState("还没有歌单，新建一个或导入网易云歌单")
+                if (playlists.isEmpty()) EmptyState("还没有歌单，新建一个或导入歌单")
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(playlists, key = { it.id }) { playlist ->
                         Row(
@@ -1044,15 +1044,15 @@ private fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showImportDialog = false },
             containerColor = BgCard,
-            title = { Text("导入网易云歌单", color = TextPrimary) },
+            title = { Text("导入歌单", color = TextPrimary) },
             text = {
                 Column {
-                    Text("粘贴网易云歌单分享链接", color = TextMuted, fontSize = 13.sp)
+                    Text("粘贴歌单分享链接", color = TextMuted, fontSize = 13.sp)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = link,
                         onValueChange = { link = it },
-                        placeholder = { Text("https://music.163.com/playlist?id=…", color = TextMuted) },
+                        placeholder = { Text("粘贴歌单链接", color = TextMuted) },
                         colors = textFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 2, maxLines = 4
@@ -1065,7 +1065,7 @@ private fun LibraryScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val id = parseNetEasePlaylistId(link)
+                    val id = parsePlaylistId(link)
                     if (id == null) {
                         onToast("没识别出歌单 ID，请检查链接")
                         return@TextButton
@@ -1073,7 +1073,7 @@ private fun LibraryScreen(
                     importingPlaylist = true
                     scope.launch {
                         val playlist = withContext(Dispatchers.IO) {
-                            runCatching { fetchNetEasePlaylist(id) }.getOrNull()
+                            runCatching { fetchPlaylist(id) }.getOrNull()
                         }
                         importingPlaylist = false
                         if (playlist == null || playlist.songs.isEmpty()) {
@@ -1222,7 +1222,7 @@ private fun httpGet(url: String): String {
     }
 }
 
-private fun parseNetEasePlaylistId(input: String): String? {
+private fun parsePlaylistId(input: String): String? {
     val text = input.trim()
     Regex("""[?&]id=(\d+)""").find(text)?.let { return it.groupValues[1] }
     Regex("""playlist/(\d+)""").find(text)?.let { return it.groupValues[1] }
@@ -1230,12 +1230,12 @@ private fun parseNetEasePlaylistId(input: String): String? {
     return null
 }
 
-private fun fetchNetEasePlaylist(id: String): Playlist {
+private fun fetchPlaylist(id: String): Playlist {
     val body = httpGet("https://music.163.com/api/playlist/detail?id=$id")
     val root = JSONObject(body)
     val result = root.optJSONObject("result") ?: root.optJSONObject("playlist")
         ?: throw IllegalStateException("歌单数据为空")
-    val name = result.optString("name", "网易云歌单")
+    val name = result.optString("name", "导入歌单")
     val tracks = result.optJSONArray("tracks") ?: throw IllegalStateException("歌单无歌曲")
     val songs = mutableListOf<Song>()
     for (i in 0 until tracks.length()) {
@@ -1271,7 +1271,7 @@ private fun fetchNetEasePlaylist(id: String): Playlist {
             durationSec = durationSec,
             platform = "wy",
             sourceId = "",
-            sourceName = "网易云歌单",
+            sourceName = "导入歌单",
             musicInfoJson = musicInfo.toString()
         )
     }

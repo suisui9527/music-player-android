@@ -51,13 +51,13 @@ val PinkGoldBrush: Brush
     get() = Brush.horizontalGradient(listOf(PinkAccent, GoldAccent))
 
 fun platformName(platform: String): String = when (platform.lowercase()) {
-    "kw" -> "酷我"
-    "kg" -> "酷狗"
-    "tx" -> "QQ音乐"
-    "wy" -> "网易云"
-    "mg" -> "咪咕"
+    "kw" -> "平台二"
+    "kg" -> "平台四"
+    "tx" -> "平台三"
+    "wy" -> "平台一"
+    "mg" -> "平台五"
     "local" -> "本地"
-    else -> platform.uppercase()
+    else -> "平台"
 }
 
 val PLATFORMS = listOf("kw", "kg", "tx", "wy", "mg")

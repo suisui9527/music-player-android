@@ -13,8 +13,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Built-in platform search producing LX-shaped [Song]s. Only "wy" (NetEase)
- * and "kw" (Kuwo) are implemented; other platforms return an empty list.
+ * Built-in platform search producing LX-shaped [Song]s. Only "wy"
+ * and "kw" are implemented; other platforms return an empty list.
  *
  * Results shorter than 60s are dropped (previews / ringtones / interludes),
  * covers are upgraded to https, and [Song.musicInfoJson] carries the LX
@@ -117,7 +117,7 @@ object PlatformSearch {
         return out
     }
 
-    /** LX _types for NetEase, from the hr/sq/h/m/l quality blocks. */
+    /** LX _types for platform one, from the hr/sq/h/m/l quality blocks. */
     private fun wyTypes(item: JSONObject): JSONObject {
         val types = JSONObject()
         fun add(key: String, block: JSONObject?) {
@@ -178,7 +178,7 @@ object PlatformSearch {
             val albumName = clean(item.optString("ALBUM").ifBlank { item.optString("album") })
             val albumId = item.optString("ALBUMID").ifBlank { item.optString("albumId") }
             val cover = kwCover(item)
-            // Kuwo search has no hash field (that is Kugou); keep the LX
+            // Platform-two search has no hash field; keep the LX
             // field present, preferring a real hash if the API sends one.
             val hash = item.optString("hash").ifBlank { id }
 
@@ -223,7 +223,7 @@ object PlatformSearch {
         return null
     }
 
-    /** LX _types for Kuwo, parsed from the N_MINFO/MINFO bitrate list. */
+    /** LX _types for platform two, parsed from the N_MINFO/MINFO bitrate list. */
     private fun kwTypes(item: JSONObject): JSONObject {
         val info = item.optString("N_MINFO").ifBlank { item.optString("MINFO") }
         val types = JSONObject()

@@ -6,8 +6,8 @@ import kotlinx.serialization.Serializable
  * A single track as produced by platform search (see PlatformSearch) and
  * persisted in favorites / history / playlists.
  *
- * [platform] is the LX platform key: "kw" (Kuwo), "kg" (Kugou), "tx" (QQ),
- * "wy" (NetEase), "mg" (Migu) or "local".
+ * [platform] is the LX platform key: "kw", "kg", "tx",
+ * "wy", "mg" or "local".
  * [musicInfoJson] is the LX `musicInfo` object serialized as JSON; it is
  * handed verbatim to the source script when resolving a play URL / lyric.
  */
