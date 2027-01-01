@@ -168,6 +168,14 @@ fun MusicApp() {
         runCatching { store.load() }
     }
 
+    // Inline, recoverable search feedback: input and prior results are kept
+    // on failure so a weak network never costs the user their typing.
+    // Declared here (before confirmImport) because confirmImport clears
+    // a stale NO_SOURCE notice when a new source is enabled.
+    var searchNotice by remember { mutableStateOf<String?>(null) }
+    var searchNoticeKind by remember { mutableStateOf<SearchNoticeKind?>(null) }
+    var searchSuggestion by remember { mutableStateOf<String?>(null) }
+
     // ---------------------------------------------------------- importing
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
     var showPasteDialog by remember { mutableStateOf(false) }
@@ -302,11 +310,6 @@ fun MusicApp() {
     var searchPlatform by remember { mutableStateOf(PLATFORMS.first()) }
     var searchResults by remember { mutableStateOf<List<Song>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
-    // Inline, recoverable search feedback: input and prior results are kept
-    // on failure so a weak network never costs the user their typing.
-    var searchNotice by remember { mutableStateOf<String?>(null) }
-    var searchNoticeKind by remember { mutableStateOf<SearchNoticeKind?>(null) }
-    var searchSuggestion by remember { mutableStateOf<String?>(null) }
     // True when the list on screen predates the latest failed/blocked
     // search, so it can be labelled 上次结果 instead of passing as fresh.
     var searchResultsStale by remember { mutableStateOf(false) }
