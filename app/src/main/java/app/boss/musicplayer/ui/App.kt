@@ -466,6 +466,19 @@ fun MusicApp() {
         scope.launch { runCatching { store.toggleFavorite(song) } }
     }
 
+    // Song-row tap: start playback AND open the player screen.
+    // controller.play() alone only starts audio in the background
+    // (MiniPlayer); it never sets showPlayer, so a row tap played the
+    // song but never opened the player — the only opener was the
+    // MiniPlayer tap. play() sets the current song synchronously
+    // (PlayerController.startCurrent), so the showPlayer gate below
+    // (showPlayer && currentSong != null) holds immediately, even
+    // while the URL is still resolving.
+    fun playAndOpen(song: Song, queue: List<Song>) {
+        controller.play(song, queue)
+        showPlayer = true
+    }
+
     AppTheme {
         Box(Modifier.fillMaxSize().background(BgDark)) {
             Scaffold(
@@ -522,7 +535,7 @@ fun MusicApp() {
                                 librarySegment = segment
                                 tab = Tab.LIBRARY
                             },
-                            onPlay = { song, queue -> controller.play(song, queue) },
+                            onPlay = ::playAndOpen,
                             onToggleFavorite = ::toggleFavorite,
                             onImportFile = { fileLauncher.launch(arrayOf("*/*")) },
                             onImportLink = { showPasteDialog = true }
@@ -546,7 +559,7 @@ fun MusicApp() {
                             hasEnabledSource = sources.any { it.enabled },
                             onGoSources = { tab = Tab.SOURCES },
                             onSearch = { kw -> doSearch(kw) },
-                            onPlay = { song -> controller.play(song, searchResults) },
+                            onPlay = { song -> playAndOpen(song, searchResults) },
                             onToggleFavorite = ::toggleFavorite
                         )
                         Tab.SOURCES -> SourcesScreen(
@@ -640,7 +653,7 @@ fun MusicApp() {
                             currentIsPlaying = isPlaying,
                             currentIsLoading = currentLoading,
                             currentIsUnavailable = currentUnavailable,
-                            onPlay = { song, queue -> controller.play(song, queue) },
+                            onPlay = ::playAndOpen,
                             onToggleFavorite = ::toggleFavorite,
                             onSavePlaylists = { updated ->
                                 scope.launch { runCatching { store.savePlaylists(updated) } }
@@ -664,7 +677,7 @@ fun MusicApp() {
                     onGoSources = { showHotChart = false; tab = Tab.SOURCES },
                     onClose = { showHotChart = false },
                     onRefresh = ::loadHotChart,
-                    onPlay = { song, queue -> controller.play(song, queue) },
+                    onPlay = ::playAndOpen,
                     onPlayAll = {
                         hotSongs.firstOrNull()?.let { controller.play(it, hotSongs) }
                     },
