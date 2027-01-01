@@ -51,7 +51,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -69,12 +68,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -1941,23 +1944,94 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
         else -> PinkAccent
     }
 
+    // Seekable mini progress (was a display-only 3dp
+    // LinearProgressIndicator inside the Column's onOpen clickable,
+    // so a tap on it opened the player instead of seeking, and 3dp
+    // was far below any usable touch target). The strip is a sibling
+    // of the row, NOT inside the row's clickable, so its tap/drag
+    // can never fire onOpen; the row below keeps tap-to-open, and
+    // the play/next buttons inside it keep their own clickables,
+    // which win over the row's clickable as before.
+    // Scrubbing mirrors PlayerScreen's Slider: while dragging the
+    // strip shows the scrub position and seeks once, on release,
+    // instead of seeking on every move event.
+    val scrubFraction = remember { mutableStateOf<Float?>(null) }
+    val barWidthPx = remember { mutableStateOf(0) }
+    val durationRef = rememberUpdatedState(durationMs)
+    val progress = when {
+        scrubFraction.value != null -> scrubFraction.value!!
+        durationMs > 0 -> (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .background(BgCard)
-            .clickable { onOpen() }
     ) {
-        // 3dp progress; gold is reserved for the progress endpoint motif.
-        LinearProgressIndicator(
-            progress = {
-                if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-            },
-            color = PinkAccent,
-            trackColor = BgCardLight,
-            modifier = Modifier.fillMaxWidth().height(3.dp)
-        )
+        // 3dp bar centred in a 24dp hit strip: 8x the old target
+        // without growing the mini player by a full 48dp row.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .onSizeChanged { barWidthPx.value = it.width }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitPointerEvent().changes
+                                .firstOrNull { it.changedToDown() } ?: continue
+                            val duration = durationRef.value
+                            if (duration <= 0L || barWidthPx.value <= 0) continue
+                            down.consume()
+                            var fraction =
+                                (down.position.x / barWidthPx.value).coerceIn(0f, 1f)
+                            scrubFraction.value = fraction
+                            var released = false
+                            var cancelled = false
+                            while (!released && !cancelled) {
+                                val event = awaitPointerEvent()
+                                for (change in event.changes) {
+                                    when {
+                                        change.changedToUp() -> {
+                                            released = true
+                                            change.consume()
+                                        }
+                                        change.changedToUpOrCanceled() -> {
+                                            cancelled = true
+                                            change.consume()
+                                        }
+                                        change.positionChange() != Offset.Zero -> {
+                                            fraction = (change.position.x / barWidthPx.value)
+                                                .coerceIn(0f, 1f)
+                                            scrubFraction.value = fraction
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+                            // Tap seeks on release; a cancelled drag
+                            // reverts to the live position instead.
+                            if (released) {
+                                controller.seekTo((fraction * duration).toLong())
+                            }
+                            scrubFraction.value = null
+                        }
+                    }
+                }
+                .semantics { contentDescription = "播放进度，点按或拖动以跳转" }
+        ) {
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .fillMaxWidth().height(3.dp).background(BgCardLight)
+            )
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .fillMaxWidth(progress).height(3.dp).background(PinkAccent)
+            )
+        }
         Row(
             Modifier.fillMaxWidth()
+                .clickable { onOpen() }
                 .heightIn(min = FoliaTokens.MiniPlayerMinHeight)
                 .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space8),
             verticalAlignment = Alignment.CenterVertically
