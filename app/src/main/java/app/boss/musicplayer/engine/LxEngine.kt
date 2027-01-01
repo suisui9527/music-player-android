@@ -130,12 +130,14 @@ class LxEngine(context: Context) {
     /**
      * Raw LRC text, or null only when the source answered successfully
      * with no lyric for this song (confirmed empty: an explicit null /
-     * blank answer, or an object whose "lyric" field is present but
-     * blank). Anything else that cannot be read as a lyric answer —
-     * a missing lyric method (driver throws), an object with no
-     * "lyric" field, or an unexpected shape — throws, so callers
-     * report 暂未获取到歌词 instead of claiming the song has none
-     * (review §5.1-2). Preload already wraps this in runCatching.
+     * blank answer, or an object whose "lyric" field is present and
+     * null/blank). Anything else that cannot be read as a lyric answer
+     * throws, so callers report 暂未获取到歌词 instead of claiming the
+     * song has none (review §5.1-2): a missing lyric method (driver
+     * throws), an object with no "lyric" field, a "lyric" field of the
+     * wrong type (e.g. an array), or a method that returns undefined
+     * (driver throws for lyric mode). Preload already wraps this in
+     * runCatching.
      */
     suspend fun lyric(source: SourcePlugin, song: Song): String? {
         val value = try {
@@ -160,8 +162,16 @@ class LxEngine(context: Context) {
                         "音源「${source.name}」返回的歌词格式无法识别"
                     )
                 }
-                (value["lyric"] as? JsonPrimitive)?.content
-                    ?.takeIf { it.isNotBlank() }
+                when (val lyricEl = value["lyric"]) {
+                    // Explicit null is an answered "no lyric".
+                    is JsonNull -> null
+                    is JsonPrimitive -> lyricEl.content.takeIf { it.isNotBlank() }
+                    // Present but the wrong type (e.g. [] or {}) is not
+                    // an empty answer: it is an unreadable one.
+                    else -> throw IllegalStateException(
+                        "音源「${source.name}」返回的歌词格式无法识别"
+                    )
+                }
             }
             else -> throw IllegalStateException(
                 "音源「${source.name}」返回的歌词格式无法识别"
@@ -403,6 +413,14 @@ class LxEngine(context: Context) {
                     if (typeof own.search !== 'function') throw new Error('own 音源缺少 search');
                     value = await own.search(KEYWORD, PAGE);
                   }
+                }
+                // A lyric method that returns undefined has not
+                // answered anything: that is unknown, not confirmed
+                // empty, so throw instead of letting it collapse to
+                // null below (§5.1-2). An explicit null return still
+                // reaches the caller as null (confirmed empty).
+                if (MODE === 'lyric' && value === undefined) {
+                  throw new Error('音源 lyric 未返回歌词');
                 }
                 const out = JSON.stringify({ ok: true, value: value === undefined ? null : value });
                 if (typeof __hostResult === 'function') __hostResult(out);

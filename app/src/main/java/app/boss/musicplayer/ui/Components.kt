@@ -180,13 +180,18 @@ fun Modifier.pressScale(interactionSource: MutableInteractionSource): Modifier {
 /**
  * Original identity motif: two concentric record-groove arcs with a 36°
  * gap at 2 o'clock and a warm-gold dot in the gap (§2.1). Decorative.
+ *
+ * 64-canvas spec (§5.1-5, same on both platforms): outer arc path
+ * diameter 60, inner 42, outer stroke 3, visible outer diameter 63
+ * (path + stroke), gap 36°, gold dot at -60°, inner/outer ratio 0.70.
  */
 @Composable
 fun ArcGoldMotif(modifier: Modifier = Modifier, arcColor: Color = FoliaTokens.TextSecondary) {
     Canvas(modifier = modifier.semantics { contentDescription = "" }) {
-        val stroke = (size.minDimension * 0.055f).coerceAtLeast(1.5f)
-        // Outer arc (r=10/24) and inner arc (r=7/24), gap centred at -60° (2 o'clock).
-        listOf(10f / 24f, 7f / 24f).forEach { ratio ->
+        val stroke = (size.minDimension * (3f / 64f)).coerceAtLeast(1.5f)
+        // Outer arc (diameter 60/64 of the canvas) and inner arc
+        // (42/64), gap centred at -60° (2 o'clock).
+        listOf(30f / 64f, 21f / 64f).forEach { ratio ->
             val diameter = size.minDimension * ratio * 2f
             val topLeft = Offset(
                 (size.width - diameter) / 2f,
@@ -203,7 +208,7 @@ fun ArcGoldMotif(modifier: Modifier = Modifier, arcColor: Color = FoliaTokens.Te
             )
         }
         val dotRadius = size.minDimension * (3f / 24f) / 2f
-        val orbit = size.minDimension * (10f / 24f)
+        val orbit = size.minDimension * (30f / 64f)
         val angle = Math.toRadians(-60.0)
         drawCircle(
             color = FoliaTokens.Gold,

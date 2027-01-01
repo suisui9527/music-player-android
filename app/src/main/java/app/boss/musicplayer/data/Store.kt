@@ -79,10 +79,20 @@ class AppStore(context: Context) {
         }
     }
 
-    suspend fun saveSources(list: List<SourcePlugin>) {
+    /**
+     * Persists the source list and reports whether it actually reached
+     * disk. Returns false (instead of swallowing the failure) when
+     * encoding fails, the write fails, or the load-failed guard skips
+     * the write; on failure the in-memory list is rolled back so the
+     * UI never shows an enabled source that is not on disk (§5.1-3).
+     */
+    suspend fun saveSources(list: List<SourcePlugin>): Boolean {
         mutex.withLock {
+            val previous = _sources.value
             _sources.value = list
-            persist(SOURCES_FILE, ListSerializer(SourcePlugin.serializer()), list, list.isEmpty())
+            val ok = persist(SOURCES_FILE, ListSerializer(SourcePlugin.serializer()), list, list.isEmpty())
+            if (!ok) _sources.value = previous
+            return ok
         }
     }
 
@@ -179,19 +189,26 @@ class AppStore(context: Context) {
         }.onFailure { Log.w(TAG, "backup of ${file.name} failed", it) }
     }
 
+    /**
+     * Writes [value] to [name] (via `<name>.tmp` + rename) and reports
+     * whether it actually landed. Encode failure, write failure and
+     * the load-failed guard skip all return false instead of being
+     * swallowed, so callers can gate success feedback on the real
+     * result (§5.1-3).
+     */
     private suspend fun <T> persist(
         name: String,
         serializer: KSerializer<T>,
         value: T,
         isEmpty: Boolean,
-    ) {
+    ): Boolean {
         if (isEmpty && name in loadFailed) {
             Log.w(TAG, "skip empty overwrite of $name (previous load failed)")
-            return
+            return false
         }
         val text = runCatching { json.encodeToString(serializer, value) }.getOrElse { e ->
             Log.w(TAG, "encode $name failed", e)
-            return
+            return false
         }
         val ok = withContext(Dispatchers.IO) {
             runCatching {
@@ -207,6 +224,7 @@ class AppStore(context: Context) {
             }.onFailure { Log.w(TAG, "write $name failed", it) }.isSuccess
         }
         if (ok) loadFailed -= name
+        return ok
     }
 
     private companion object {

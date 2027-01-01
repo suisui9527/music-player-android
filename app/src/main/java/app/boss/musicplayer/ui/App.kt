@@ -261,9 +261,12 @@ fun MusicApp() {
             val updated = sources.filterNot { it.id == plugin.id } + plugin
             // Never report "enabled" when the save itself failed: stop
             // here and keep the confirmation dialog open for a retry.
-            val saved = runCatching { store.saveSources(updated) }
-            if (saved.isFailure) {
-                toastMessage = "保存失败：${saved.exceptionOrNull()?.message}"
+            // saveSources returns false on encode/write failure
+            // (Store.kt), it never throws for those, so check the
+            // Boolean instead of only catching exceptions (§5.1-3).
+            val saved = runCatching { store.saveSources(updated) }.getOrDefault(false)
+            if (!saved) {
+                toastMessage = "保存失败，请重试"
                 return@launch
             }
             pendingImport = null
@@ -284,12 +287,12 @@ fun MusicApp() {
                 val probed = plugin.copy(lxPlatforms = platforms.map { it.substringBefore(':') })
                 val probeSaved = runCatching {
                     store.saveSources(store.sources.value.map { if (it.id == probed.id) probed else it })
-                }
-                if (probeSaved.isFailure) {
+                }.getOrDefault(false)
+                if (!probeSaved) {
                     // Enabled, but the recognised channels did not
                     // persist: stay on the source page instead of
                     // sending the user to search with dead channels.
-                    toastMessage = "已启用，但渠道信息保存失败，重启后可能需要重新检测"
+                    toastMessage = "保存失败，请重试"
                     tab = Tab.SOURCES
                 } else {
                     // Step 2 (确认并启用) done -> step 3 搜歌播放: land on search.
@@ -325,7 +328,7 @@ fun MusicApp() {
         }
         if (overrideKeyword != null) searchKeyword = kw
         if (sources.none { it.enabled }) {
-            searchNotice = "还没有启用的音源。先导入脚本、确认并启用，再回来搜歌"
+            searchNotice = "先导入并启用音源，识别到渠道后自动进入搜索"
             searchNoticeKind = SearchNoticeKind.NO_SOURCE
             searchSuggestion = null
             searchResultsStale = searchResults.isNotEmpty()
@@ -557,14 +560,23 @@ fun MusicApp() {
                             onImportLink = { showPasteDialog = true },
                             onToggle = { plugin, enabled ->
                                 scope.launch {
+                                    // The switch reflects the saved state,
+                                    // not the tap: a failed write rolls the
+                                    // in-memory list back (Store.kt) and
+                                    // reports here instead of showing the
+                                    // source as enabled (§5.1-3).
                                     val saved = runCatching {
                                         store.saveSources(
                                             sources.map { if (it.id == plugin.id) it.copy(enabled = enabled) else it }
                                         )
-                                    }.isSuccess
+                                    }.getOrDefault(false)
+                                    if (!saved) {
+                                        toastMessage = "保存失败，请重试"
+                                        return@launch
+                                    }
                                     // A newly enabled source retires the
                                     // stale no-source prompt (§5.1-4).
-                                    if (saved && enabled && searchNoticeKind == SearchNoticeKind.NO_SOURCE) {
+                                    if (enabled && searchNoticeKind == SearchNoticeKind.NO_SOURCE) {
                                         searchNotice = null
                                         searchNoticeKind = null
                                         searchSuggestion = null
@@ -573,8 +585,10 @@ fun MusicApp() {
                             },
                             onDelete = { plugin ->
                                 scope.launch {
-                                    store.saveSources(sources.filterNot { it.id == plugin.id })
-                                    toastMessage = "已删除「${plugin.name}」"
+                                    val saved = runCatching {
+                                        store.saveSources(sources.filterNot { it.id == plugin.id })
+                                    }.getOrDefault(false)
+                                    toastMessage = if (saved) "已删除「${plugin.name}」" else "保存失败，请重试"
                                 }
                             },
                             onProbe = { plugin ->
@@ -1892,20 +1906,25 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
     val isPlaying by controller.isPlaying.collectAsState()
     val loading by controller.loading.collectAsState()
     val unavailable by controller.currentUnavailable.collectAsState()
+    val failureReason by controller.currentFailureReason.collectAsState()
     val positionMs by controller.positionMs.collectAsState()
     val durationMs by controller.durationMs.collectAsState()
     val current = song ?: return
     // Same state priority as SongRow/play key: failure, then
     // loading/buffering, then playing (no label), then paused.
+    // A failed track shows the confirmed failure reason, not the
+    // generic 暂无音源 (§5.1-2).
     val statusLabel = when {
-        unavailable -> "暂无音源"
+        unavailable -> failureReason ?: "暂无音源"
         loading -> "加载中"
         isPlaying -> null
         else -> "已暂停"
     }
-    val statusColor = when (statusLabel) {
-        "暂无音源" -> DangerRed
-        "加载中" -> GoldAccent
+    // Keyed on state, not on the label text: the failure label is now
+    // the specific confirmed reason, not the literal 暂无音源.
+    val statusColor = when {
+        unavailable -> DangerRed
+        loading -> GoldAccent
         else -> PinkAccent
     }
 
@@ -1981,8 +2000,15 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
                         modifier = Modifier.size(24.dp)
                     )
                 } else {
+                    // The glyph matches the spoken action: a terminally
+                    // failed track reads 重试播放, so it shows the retry
+                    // icon, not a play triangle (§5.1-2).
                     Icon(
-                        if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        when {
+                            isPlaying -> Icons.Filled.Pause
+                            unavailable -> Icons.Filled.Refresh
+                            else -> Icons.Filled.PlayArrow
+                        },
                         contentDescription = null,
                         tint = OnGradient,
                         modifier = Modifier.size(28.dp)

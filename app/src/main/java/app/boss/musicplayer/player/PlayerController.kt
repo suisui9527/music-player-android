@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -162,12 +163,19 @@ class PlayerController(
 
     init {
         // Position ticker; cheap and only reads when a player exists.
+        // The player still holds the previous track's media while the
+        // next one resolves, so only write time/duration when the
+        // loaded media is the current track (§5.1-2): otherwise the
+        // old track's time/duration would be written onto the new one.
         scope.launch {
             while (true) {
                 PlayerHolder.player?.let { p ->
-                    _positionMs.value = p.currentPosition.coerceAtLeast(0L)
-                    val d = p.duration
-                    if (d > 0) _durationMs.value = d
+                    val loadedKey = p.currentMediaItem?.mediaId
+                    if (loadedKey != null && loadedKey == _current.value?.uniqueKey) {
+                        _positionMs.value = p.currentPosition.coerceAtLeast(0L)
+                        val d = p.duration
+                        if (d > 0) _durationMs.value = d
+                    }
                 }
                 delay(400)
             }
@@ -335,6 +343,10 @@ class PlayerController(
 
     fun setQuality(quality: String) {
         if (quality == _quality.value) return
+        // The label is switched optimistically; every failure path
+        // below restores it, so the display never claims a quality
+        // that is not actually playing (§5.1-2).
+        val previousQuality = _quality.value
         _quality.value = quality
         cancelPreload()
         val song = _current.value ?: return
@@ -350,6 +362,13 @@ class PlayerController(
             try {
                 val resolved = resolve(song)
                 if (resolved == null) {
+                    // Stale or cancelled job (user picked another
+                    // quality / switched track meanwhile): its failure
+                    // belongs to the old attempt, not the new one.
+                    if (generation != trackGeneration || !isActive) return@launch
+                    // The switch did not happen: restore the label
+                    // that matches what is actually loaded/playing.
+                    _quality.value = previousQuality
                     // Only claim "保持当前播放" when something is
                     // actually playing or still loaded in the player.
                     // With no player / no media there is nothing to
@@ -379,6 +398,8 @@ class PlayerController(
                     // No player could be started and no media is
                     // loaded: same truthful failure as above, not a
                     // silent fall-through to 已暂停.
+                    if (generation != trackGeneration || !isActive) return@launch
+                    _quality.value = previousQuality
                     playWanted = false
                     _currentUnavailable.value = true
                     _currentFailureReason.value = "播放器启动失败"
@@ -436,11 +457,14 @@ class PlayerController(
                     ?.takeIf { it.expiresAt > System.currentTimeMillis() && it.quality == _quality.value }
                 val resolved = if (hit != null) hit.song to hit.url else resolve(song)
                 if (resolved == null) {
-                    // No lyric fetch will start for this track: that is
-                    // UNKNOWN, not confirmed-empty. Guarded: handleFailure
-                    // may advance to the next track, whose state must
-                    // not be overwritten by this one.
-                    handleFailure("《${song.title}》暂无音源")
+                    // A stale resolve (fast switch A→B→C, or a cancel
+                    // swallowed by runCatching inside resolve() returning
+                    // null) must never mark the new track failed or push
+                    // the queue: check the generation — and that this job
+                    // is still alive — BEFORE any failure handling, and
+                    // again before the lyric-state write below (§5.1-2).
+                    if (generation != trackGeneration || !isActive) return@launch
+                    handleFailure("暂无音源")
                     if (generation == trackGeneration) {
                         _lyricsState.value = LyricsState.UNKNOWN
                     }
@@ -455,6 +479,7 @@ class PlayerController(
                 }
                 val player = ensurePlayer()
                 if (player == null) {
+                    if (generation != trackGeneration || !isActive) return@launch
                     handleFailure("播放器启动失败")
                     if (generation == trackGeneration) {
                         _lyricsState.value = LyricsState.UNKNOWN
@@ -488,11 +513,20 @@ class PlayerController(
 
     private fun handleFailure(message: String) {
         consecutiveFailures++
-        if (consecutiveFailures >= 3 || _queue.value.size <= 1) {
+        // Terminal stop when the queue is exhausted, failures pile up,
+        // or the user paused while this track was resolving: a paused
+        // user asked for silence, so never auto-advance the queue and
+        // never re-arm play intent for a track they did not ask to
+        // hear (§5.1-2). The old track's time/duration are cleared
+        // here too — the paused old media must not keep reporting its
+        // position onto the failed track.
+        if (consecutiveFailures >= 3 || _queue.value.size <= 1 || !playWanted) {
             emitToast("$message。先停在这里，检查网络后点播放重试")
             _isPlaying.value = false
             playWanted = false
             PlayerHolder.player?.pause()
+            _positionMs.value = 0L
+            _durationMs.value = 0L
             _currentUnavailable.value = true
             _currentFailureReason.value = message
             // A lyric request that never completed is unknown, not
@@ -503,7 +537,10 @@ class PlayerController(
             refreshLoading()
             consecutiveFailures = 0
         } else {
-            emitToast("$message，已自动重试，继续下一首")
+            // This branch only moves to the next track; it never
+            // retries the same song, so it must not claim a retry
+            // happened.
+            emitToast("$message，继续下一首")
             next(auto = true)
         }
     }

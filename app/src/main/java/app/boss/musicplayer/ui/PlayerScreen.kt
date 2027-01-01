@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
@@ -255,6 +257,16 @@ fun PlayerScreen(
                 .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12)
         ) {
             val shortPage = maxHeight < 480.dp
+            // Landscape re-layout (§5.1-1): maxWidth/maxHeight here are
+            // the real space after the system bars (statusBarsPadding
+            // above), not the raw screen size. When the width allows,
+            // theme + quality leave the top bar for a side column next
+            // to the controls, so the disc/lyrics column keeps the full
+            // body height and the empty-state return area + one line of
+            // text (reserved first, >= 82dp — see LyricsView) always
+            // fit; decoration shrinks before they do.
+            val useSideLayout = maxWidth > maxHeight && maxWidth >= 560.dp
+            val sideColumnWidth = minOf(320.dp, maxWidth * 0.48f)
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -342,7 +354,17 @@ fun PlayerScreen(
                     }
                 }
             }
-            if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
+            if (useSideLayout) {
+                // Landscape side layout: only the close button stays up
+                // here; theme + quality live in the side column (§5.1-1).
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    closeButton()
+                }
+            } else if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
                 Column(Modifier.fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth(),
@@ -369,14 +391,10 @@ fun PlayerScreen(
 
             Spacer(Modifier.height(if (shortPage) FoliaTokens.Space8 else FoliaTokens.Space16))
 
-            // Disc / lyrics area (tap toggles)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clickable { showLyrics = !showLyrics },
-                contentAlignment = Alignment.Center
-            ) {
+            // Disc / lyrics area (tap toggles), shared by the portrait
+            // column and the landscape side layout (§5.1-1); only the
+            // outer Box differs between the two.
+            val discOrLyrics: @Composable () -> Unit = {
                 if (showLyrics) {
                     LyricsView(
                         lines = lyrics,
@@ -513,6 +531,9 @@ fun PlayerScreen(
                 }
             }
 
+            // Bottom controls (title / slider / transport), shared by
+            // the portrait column and the landscape side layout (§5.1-1).
+            val bottomControls: @Composable () -> Unit = {
             // Bottom controls sit on a dark scrim over cover-derived
             // backgrounds: 80% canvas keeps secondary text ≈5.36:1 even
             // on a white cover (§5.1-3, verified). Minimal theme is
@@ -584,7 +605,14 @@ fun PlayerScreen(
                     colors = SliderDefaults.colors(
                         thumbColor = GoldAccent,
                         activeTrackColor = PinkAccent,
-                        inactiveTrackColor = BgCardLight
+                        // #686875, not #292932: the unplayed track was
+                        // 1.32:1 on the minimal background and 1.20:1 on
+                        // the light-cover bottom; this is ~3.46:1 and
+                        // ~3.14:1 there (§5.1-4). Pink played segment and
+                        // gold thumb are unchanged, so the two segments
+                        // still read apart (pink vs grey ≈2.2:1 plus the
+                        // gold thumb on the boundary).
+                        inactiveTrackColor = Color(0xFF686875)
                     ),
                     modifier = Modifier.fillMaxWidth().heightIn(min = FoliaTokens.TouchMin)
                 )
@@ -660,8 +688,15 @@ fun PlayerScreen(
                         if (loading) {
                             CircularProgressIndicator(color = OnGradient, modifier = Modifier.size(30.dp))
                         } else {
+                            // The glyph matches the spoken action: a
+                            // terminally failed track reads 重试播放, so it
+                            // shows the retry icon, not a play triangle.
                             Icon(
-                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                when {
+                                    isPlaying -> Icons.Filled.Pause
+                                    currentUnavailable -> Icons.Filled.Refresh
+                                    else -> Icons.Filled.PlayArrow
+                                },
                                 contentDescription = null,
                                 tint = OnGradient,
                                 modifier = Modifier.size(32.dp)
@@ -692,7 +727,65 @@ fun PlayerScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(if (shortPage) FoliaTokens.Space4 else FoliaTokens.Space20))
+            }
+            // Render middle + controls per layout (§5.1-1). Landscape:
+            // disc/lyrics keep the full body height on the left, theme
+            // + quality + controls sit in the side column on the right
+            // (scrollable if the font scale makes them taller than the
+            // body, so nothing truncates or overlaps).
+            if (useSideLayout) {
+                Row(
+                    Modifier.fillMaxWidth().weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable { showLyrics = !showLyrics },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        discOrLyrics()
+                    }
+                    Spacer(Modifier.width(FoliaTokens.Space12))
+                    Column(
+                        modifier = Modifier
+                            .width(sideColumnWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (LocalDensity.current.fontScale >= FoliaTokens.StackFontScale) {
+                            qualityButton()
+                            Spacer(Modifier.height(FoliaTokens.Space8))
+                            themeChips(Modifier.fillMaxWidth())
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(FoliaTokens.Space8)
+                            ) {
+                                themeChips(Modifier.weight(1f))
+                                qualityButton()
+                            }
+                        }
+                        Spacer(Modifier.height(FoliaTokens.Space8))
+                        bottomControls()
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clickable { showLyrics = !showLyrics },
+                    contentAlignment = Alignment.Center
+                ) {
+                    discOrLyrics()
+                }
+                bottomControls()
+                Spacer(Modifier.height(if (shortPage) FoliaTokens.Space4 else FoliaTokens.Space20))
+            }
             }
         }
     }
@@ -733,27 +826,61 @@ private fun LyricsView(
                 subtitle = null
             }
         }
-        // Return area (§5.1-1): at least 56dp, growing with the real
-        // label height at the current font scale, so the return action
-        // and one readable line always fit.
+        // Empty-state reserve (§5.1-1): the return area plus one line
+        // of title text is reserved FIRST, before any decoration.
+        // Default 48dp button + 8dp gap + 26dp title line + 8dp bottom
+        // margin = 90dp, above the 82dp floor; at larger font scales
+        // it uses the actual button height (label measured at the real
+        // font scale, incl. margins) plus the measured one line.
         val textMeasurer = rememberTextMeasurer()
         val returnLabelStyle = TextStyle(
             fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold
         )
-        val returnAreaMin = with(LocalDensity.current) {
+        val titleStyle = TextStyle(
+            fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold
+        )
+        val subtitleStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp)
+        val reserve = with(LocalDensity.current) {
             val labelHeight = textMeasurer.measure(
                 text = "返回唱片", style = returnLabelStyle
             ).size.height.toDp()
-            maxOf(56.dp, labelHeight + FoliaTokens.Space24)
+            val buttonHeight = maxOf(48.dp, labelHeight + FoliaTokens.Space24)
+            val titleLineHeight = textMeasurer.measure(
+                text = title, style = titleStyle
+            ).size.height.toDp()
+            maxOf(
+                82.dp,
+                buttonHeight + FoliaTokens.Space8 + titleLineHeight +
+                    FoliaTokens.Space8
+            )
         }
-        // Return action is pinned below the scrollable column, so it
-        // stays visible at any font size; the column itself gets the
-        // same scroll protection as the lyrics body (§5.2-1).
+        // Return + one title line are pinned below the scrollable
+        // column, so they stay visible at any font size; the column
+        // itself gets the same scroll protection as the lyrics body
+        // (§5.2-1). Decoration shrinks first: the arc motif drops
+        // from 64dp towards hidden as space tightens, before the
+        // return area or the title line is ever touched.
         Column(Modifier.fillMaxSize()) {
             BoxWithConstraints(
                 Modifier.fillMaxWidth().weight(1f)
             ) {
                 val viewportHeight = maxHeight
+                val subtitleHeight = subtitle?.let {
+                    with(LocalDensity.current) {
+                        textMeasurer.measure(
+                            text = it,
+                            style = subtitleStyle,
+                            constraints = Constraints(
+                                maxWidth = (maxWidth - FoliaTokens.Space16 * 2)
+                                    .coerceAtLeast(0.dp).roundToPx()
+                            )
+                        ).size.height.toDp()
+                    }
+                } ?: 0.dp
+                val subtitleBlock =
+                    if (subtitle != null) FoliaTokens.Space8 + subtitleHeight else 0.dp
+                val motifSize = (viewportHeight - FoliaTokens.Space16 * 2 -
+                    subtitleBlock).coerceIn(0.dp, 64.dp)
                 Column(
                     Modifier.fillMaxSize()
                         .verticalScroll(rememberScrollState())
@@ -777,16 +904,8 @@ private fun LyricsView(
                                     color = PinkAccent,
                                     modifier = Modifier.size(40.dp)
                                 )
-                            else -> ArcGoldMotif(Modifier.size(64.dp))
+                            motifSize >= 24.dp -> ArcGoldMotif(Modifier.size(motifSize))
                         }
-                        Spacer(Modifier.height(FoliaTokens.Space16))
-                        Text(
-                            title,
-                            color = TextPrimary,
-                            fontSize = 18.sp, lineHeight = 26.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
-                        )
                         if (subtitle != null) {
                             Spacer(Modifier.height(FoliaTokens.Space8))
                             Text(
@@ -798,12 +917,26 @@ private fun LyricsView(
                     }
                 }
             }
-            Box(
+            Column(
                 Modifier.fillMaxWidth()
-                    .heightIn(min = returnAreaMin)
-                    .padding(bottom = FoliaTokens.Space8),
-                contentAlignment = Alignment.Center
+                    .heightIn(min = reserve)
+                    .padding(
+                        horizontal = FoliaTokens.Space16,
+                        bottom = FoliaTokens.Space8
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Text(
+                    title,
+                    color = TextPrimary,
+                    fontSize = 18.sp, lineHeight = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(FoliaTokens.Space8))
                 SecondaryButton("返回唱片") { onBackToDisc() }
             }
         }
