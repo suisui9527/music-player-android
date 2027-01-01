@@ -129,9 +129,13 @@ class LxEngine(context: Context) {
 
     /**
      * Raw LRC text, or null only when the source answered successfully
-     * with no lyric for this song (confirmed empty). Failures throw, so
-     * callers can tell 暂未获取到歌词 apart from 无歌词 (review §5.2-2);
-     * preload already wraps this in runCatching.
+     * with no lyric for this song (confirmed empty: an explicit null /
+     * blank answer, or an object whose "lyric" field is present but
+     * blank). Anything else that cannot be read as a lyric answer —
+     * a missing lyric method (driver throws), an object with no
+     * "lyric" field, or an unexpected shape — throws, so callers
+     * report 暂未获取到歌词 instead of claiming the song has none
+     * (review §5.1-2). Preload already wraps this in runCatching.
      */
     suspend fun lyric(source: SourcePlugin, song: Song): String? {
         val value = try {
@@ -148,10 +152,20 @@ class LxEngine(context: Context) {
             throw e
         }
         return when (value) {
+            null -> null
             is JsonPrimitive -> value.content.takeIf { it.isNotBlank() }
-            is JsonObject -> (value["lyric"] as? JsonPrimitive)?.content
-                ?.takeIf { it.isNotBlank() }
-            else -> null
+            is JsonObject -> {
+                if (!value.containsKey("lyric")) {
+                    throw IllegalStateException(
+                        "音源「${source.name}」返回的歌词格式无法识别"
+                    )
+                }
+                (value["lyric"] as? JsonPrimitive)?.content
+                    ?.takeIf { it.isNotBlank() }
+            }
+            else -> throw IllegalStateException(
+                "音源「${source.name}」返回的歌词格式无法识别"
+            )
         }
     }
 
@@ -379,7 +393,12 @@ class LxEngine(context: Context) {
                     if (typeof own.playUrl !== 'function') throw new Error('own 音源缺少 playUrl');
                     value = await own.playUrl(MUSICINFO, QUALITY);
                   } else if (MODE === 'lyric') {
-                    value = typeof own.lyric === 'function' ? await own.lyric(MUSICINFO) : null;
+                    // A source with no lyric method has not answered
+                    // anything: throw so the caller reports 暂未获取到歌词
+                    // instead of treating the missing method as
+                    // confirmed 无歌词 (review §5.1-2).
+                    if (typeof own.lyric !== 'function') throw new Error('own 音源缺少 lyric');
+                    value = await own.lyric(MUSICINFO);
                   } else if (MODE === 'search') {
                     if (typeof own.search !== 'function') throw new Error('own 音源缺少 search');
                     value = await own.search(KEYWORD, PAGE);

@@ -3,6 +3,7 @@ package app.boss.musicplayer.ui
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -216,7 +217,9 @@ fun PlayerScreen(
                 }
                 // Solid low-contrast cover tint over the blurred cover:
                 // the play key below is this screen's only UI gradient
-                // (review §5.1-1). Mostly canvas, so text contrast holds.
+                // (review §5.1-1). Mostly canvas, so text contrast holds:
+                // worst case (white cover, white palette) secondary text
+                // is still ≈5.56:1 (§5.1-3, verified).
                 Box(
                     Modifier.fillMaxSize().background(
                         lerp(BgDark, palettePrimary, 0.12f).copy(alpha = 0.92f)
@@ -241,13 +244,21 @@ fun PlayerScreen(
             }
         }
 
-        Column(
+        // Short-page re-layout (§5.1-1): below 480dp of height
+        // (landscape phones) decorative spacing and the disc shrink
+        // first, and the hint/text area scrolls instead of pushing
+        // the controls off-screen.
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = FoliaTokens.ScreenEdge, vertical = FoliaTokens.Space12)
         ) {
+            val shortPage = maxHeight < 480.dp
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
             // Top bar: close + theme chips + quality. One row at normal
             // font; from the stacking threshold (1.15) up, the theme
             // chips move to their own row so nothing squeezes/truncates.
@@ -356,7 +367,7 @@ fun PlayerScreen(
                 }
             }
 
-            Spacer(Modifier.height(FoliaTokens.Space16))
+            Spacer(Modifier.height(if (shortPage) FoliaTokens.Space8 else FoliaTokens.Space16))
 
             // Disc / lyrics area (tap toggles)
             Box(
@@ -380,8 +391,8 @@ fun PlayerScreen(
                     // goes to the previous track.
                     val hintText = when {
                         currentUnavailable ->
-                            (failureReason ?: "暂无音源") + " · 点播放重试"
-                        loading -> "正在为你准备播放，失败会自动换源重试…"
+                            (failureReason ?: "暂无音源") + " · 点重试播放"
+                        loading -> "正在为你准备播放…"
                         else -> "上滑下一首 · 下滑上一首（播放超过 3 秒则回到开头）· 点按看歌词"
                     }
                     // Disc diameter from the hint's measured height plus
@@ -419,8 +430,20 @@ fun PlayerScreen(
                         // shadows the BoxWithConstraints receiver.
                         val boxMaxWidth = maxWidth
                         val boxMaxHeight = maxHeight
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (discSize < 168.dp) {
+                        Column(
+                            // Short page: the disc/hint column scrolls
+                            // within the middle area instead of pushing
+                            // the controls off-screen; capped at the
+                            // area height so it stays centred when it fits.
+                            modifier = if (shortPage) {
+                                Modifier.heightIn(max = boxMaxHeight)
+                                    .verticalScroll(rememberScrollState())
+                            } else Modifier,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            // Short page: the disc shrinks to the small
+                            // cover first, before anything else is cut.
+                            if (shortPage || discSize < 168.dp) {
                                 // Small cover, shrunk further if even it
                                 // plus the measured hint would not fit,
                                 // so the hint always stays readable.
@@ -450,10 +473,16 @@ fun PlayerScreen(
                                             corner = discSize * 0.32f
                                         )
                                     }
-                                    // Identity motif ring around the disc.
-                                    ArcGoldMotif(
-                                        Modifier.size(discSize + 16.dp),
-                                        arcColor = TextMuted.copy(alpha = 0.55f)
+                                    // Thin 1.5dp ring around the disc
+                                    // (§5.1-5): the full double-arc motif
+                                    // stays only for placeholders.
+                                    Box(
+                                        Modifier.size(discSize + 16.dp)
+                                            .border(
+                                                1.5.dp,
+                                                TextMuted.copy(alpha = 0.55f),
+                                                CircleShape
+                                            )
                                     )
                                     Box(
                                         Modifier
@@ -485,14 +514,15 @@ fun PlayerScreen(
             }
 
             // Bottom controls sit on a dark scrim over cover-derived
-            // backgrounds: 80% canvas keeps secondary text >=4.5:1 even
-            // on a white cover. Minimal theme is already solid canvas.
+            // backgrounds: 80% canvas keeps secondary text ≈5.36:1 even
+            // on a white cover (§5.1-3, verified). Minimal theme is
+            // already solid canvas.
             Column(
                 modifier = if (theme != PlayerTheme.MINIMAL) {
                     Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(FoliaTokens.RadiusCard))
                         .background(FoliaTokens.Canvas.copy(alpha = 0.80f))
-                        .padding(FoliaTokens.Space16)
+                        .padding(if (shortPage) FoliaTokens.Space12 else FoliaTokens.Space16)
                 } else {
                     Modifier.fillMaxWidth()
                 }
@@ -506,16 +536,24 @@ fun PlayerScreen(
                             fontSize = 22.sp,
                             lineHeight = 30.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 3,
+                            maxLines = if (shortPage) 1 else 3,
                             overflow = TextOverflow.Ellipsis
                         )
+                        // Termination failure reason rides the existing
+                        // singer sub-line when lyrics are kept (§5.1-2);
+                        // with no lyrics the empty-lyrics page already
+                        // carries the reason as its title.
+                        val showFailureInSubline =
+                            currentUnavailable && failureReason != null && lyrics.isNotEmpty()
+                        val sublineText = if (showFailureInSubline) failureReason.orEmpty()
+                        else listOf(current.artist, current.album).filter { it.isNotBlank() }
+                            .joinToString(" · ")
                         Text(
-                            listOf(current.artist, current.album).filter { it.isNotBlank() }
-                                .joinToString(" · "),
-                            color = TextMuted,
+                            sublineText,
+                            color = if (showFailureInSubline) DangerRed else TextMuted,
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
-                            maxLines = 2,
+                            maxLines = if (shortPage) 1 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -564,7 +602,7 @@ fun PlayerScreen(
                     )
                 }
 
-                Spacer(Modifier.height(FoliaTokens.Space8))
+                Spacer(Modifier.height(if (shortPage) FoliaTokens.Space4 else FoliaTokens.Space8))
 
                 // Transport: 64dp gradient play key (32dp glyph, dark on
                 // gradient), every other target >=48dp (§2.2/2.4).
@@ -598,10 +636,15 @@ fun PlayerScreen(
                     val playInteraction = remember { MutableInteractionSource() }
                     // Buffering/pending shows the spinner and reads as
                     // the next action (暂停 cancels pending playback);
-                    // only a truly paused/unavailable track offers 播放.
-                    // Action lives in this one semantic; the glyph and
-                    // spinner are decorative.
-                    val playAction = if (loading || isPlaying) "暂停" else "播放"
+                    // a terminally failed track offers an explicit
+                    // 重试播放, not a plain 播放; only a truly paused
+                    // track offers 播放. Action lives in this one
+                    // semantic; the glyph and spinner are decorative.
+                    val playAction = when {
+                        currentUnavailable -> "重试播放"
+                        loading || isPlaying -> "暂停"
+                        else -> "播放"
+                    }
                     Box(
                         modifier = Modifier
                             .size(64.dp)
@@ -649,7 +692,8 @@ fun PlayerScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(FoliaTokens.Space20))
+            Spacer(Modifier.height(if (shortPage) FoliaTokens.Space4 else FoliaTokens.Space20))
+            }
         }
     }
 }
@@ -672,7 +716,7 @@ private fun LyricsView(
         when {
             failureReason != null -> {
                 title = failureReason
-                subtitle = "已自动换源/换音质重试仍失败，检查网络后点播放重试"
+                subtitle = "检查网络后点重试播放"
             }
             lyricsState == LyricsState.LOADING -> {
                 title = "歌词加载中…"
@@ -683,9 +727,24 @@ private fun LyricsView(
                 subtitle = "这首歌还没有同步歌词"
             }
             else -> {
+                // Unknown state says only this one line (§5.1-5):
+                // no repeated explanation of what it does not mean.
                 title = "暂未获取到歌词"
-                subtitle = "这次没拿到歌词，不代表这首歌没有歌词"
+                subtitle = null
             }
+        }
+        // Return area (§5.1-1): at least 56dp, growing with the real
+        // label height at the current font scale, so the return action
+        // and one readable line always fit.
+        val textMeasurer = rememberTextMeasurer()
+        val returnLabelStyle = TextStyle(
+            fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold
+        )
+        val returnAreaMin = with(LocalDensity.current) {
+            val labelHeight = textMeasurer.measure(
+                text = "返回唱片", style = returnLabelStyle
+            ).size.height.toDp()
+            maxOf(56.dp, labelHeight + FoliaTokens.Space24)
         }
         // Return action is pinned below the scrollable column, so it
         // stays visible at any font size; the column itself gets the
@@ -741,6 +800,7 @@ private fun LyricsView(
             }
             Box(
                 Modifier.fillMaxWidth()
+                    .heightIn(min = returnAreaMin)
                     .padding(bottom = FoliaTokens.Space8),
                 contentAlignment = Alignment.Center
             ) {

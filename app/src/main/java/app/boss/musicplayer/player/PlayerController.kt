@@ -258,6 +258,17 @@ class PlayerController(
         }
         val player = PlayerHolder.player
         if (player == null) {
+            if (pendingResolveToken != null) {
+                // Cold start: a resolve is already in flight but the
+                // player has not been created yet. Only flip the
+                // pending intent — re-calling play() here would re-arm
+                // play intent, so a pause tap now would still start
+                // playback later. startCurrent honours playWanted
+                // when the player finally appears.
+                playWanted = !playWanted
+                refreshLoading()
+                return
+            }
             _current.value?.let { play(it, _queue.value) }
             return
         }
@@ -339,14 +350,40 @@ class PlayerController(
             try {
                 val resolved = resolve(song)
                 if (resolved == null) {
-                    emitToast("该音质获取失败，保持当前播放")
-                    // Resume intent may have been set while resolving
-                    // without touching the player; restore it now.
-                    if (playWanted) PlayerHolder.player?.play()
+                    // Only claim "保持当前播放" when something is
+                    // actually playing or still loaded in the player.
+                    // With no player / no media there is nothing to
+                    // keep: do not leave a fake paused state — the
+                    // track is unresolvable right now.
+                    val playerNow = PlayerHolder.player
+                    when {
+                        playerNow?.isPlaying == true -> {
+                            emitToast("该音质获取失败，保持当前播放")
+                            if (playWanted) playerNow.play()
+                        }
+                        playerNow?.currentMediaItem != null -> {
+                            emitToast("该音质获取失败，未切换音质")
+                        }
+                        else -> {
+                            playWanted = false
+                            _currentUnavailable.value = true
+                            _currentFailureReason.value = "该音质获取失败"
+                            emitToast("该音质获取失败，点播放重试")
+                        }
+                    }
+                    refreshLoading()
                     if (_lyricsState.value == LyricsState.LOADING) fetchLyric(song, generation)
                     return@launch
                 }
                 val player = ensurePlayer() ?: run {
+                    // No player could be started and no media is
+                    // loaded: same truthful failure as above, not a
+                    // silent fall-through to 已暂停.
+                    playWanted = false
+                    _currentUnavailable.value = true
+                    _currentFailureReason.value = "播放器启动失败"
+                    emitToast("播放器启动失败，点播放重试")
+                    refreshLoading()
                     if (_lyricsState.value == LyricsState.LOADING) fetchLyric(song, generation)
                     return@launch
                 }
@@ -452,7 +489,7 @@ class PlayerController(
     private fun handleFailure(message: String) {
         consecutiveFailures++
         if (consecutiveFailures >= 3 || _queue.value.size <= 1) {
-            emitToast("$message。已自动换源/换音质重试仍失败，先停在这里，检查网络后点播放重试")
+            emitToast("$message。先停在这里，检查网络后点播放重试")
             _isPlaying.value = false
             playWanted = false
             PlayerHolder.player?.pause()

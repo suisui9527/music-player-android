@@ -251,24 +251,45 @@ fun MusicApp() {
         )
         scope.launch {
             val updated = sources.filterNot { it.id == plugin.id } + plugin
-            runCatching { store.saveSources(updated) }
-                .onSuccess { toastMessage = "音源「${plugin.name}」已启用，正在识别渠道…" }
-                .onFailure { toastMessage = "保存失败：${it.message}" }
+            // Never report "enabled" when the save itself failed: stop
+            // here and keep the confirmation dialog open for a retry.
+            val saved = runCatching { store.saveSources(updated) }
+            if (saved.isFailure) {
+                toastMessage = "保存失败：${saved.exceptionOrNull()?.message}"
+                return@launch
+            }
             pendingImport = null
+            // A newly enabled source retires the stale no-source prompt
+            // left by an earlier search (§5.1-4); the keyword is kept,
+            // so the user lands back on search with their input intact.
+            if (searchNoticeKind == SearchNoticeKind.NO_SOURCE) {
+                searchNotice = null
+                searchNoticeKind = null
+                searchSuggestion = null
+            }
+            toastMessage = "音源「${plugin.name}」已启用，正在识别渠道…"
             // Probe once so lxPlatforms is populated for source matching.
             val platforms = runCatching {
                 withContext(Dispatchers.IO) { engine.probe(plugin) }
             }.getOrDefault(emptyList())
             if (platforms.isNotEmpty()) {
                 val probed = plugin.copy(lxPlatforms = platforms.map { it.substringBefore(':') })
-                runCatching {
+                val probeSaved = runCatching {
                     store.saveSources(store.sources.value.map { if (it.id == probed.id) probed else it })
                 }
-                // Step 2 (确认并启用) done -> step 3 搜歌播放: land on search.
-                // Channels are script-declared, not playback-verified, so
-                // say 识别到, never 可用. Count only; no brand list in UI.
-                toastMessage = "已启用，识别到 ${platforms.size} 个渠道，去搜第一首歌吧"
-                tab = Tab.SEARCH
+                if (probeSaved.isFailure) {
+                    // Enabled, but the recognised channels did not
+                    // persist: stay on the source page instead of
+                    // sending the user to search with dead channels.
+                    toastMessage = "已启用，但渠道信息保存失败，重启后可能需要重新检测"
+                    tab = Tab.SOURCES
+                } else {
+                    // Step 2 (确认并启用) done -> step 3 搜歌播放: land on search.
+                    // Channels are script-declared, not playback-verified, so
+                    // say 识别到, never 可用. Count only; no brand list in UI.
+                    toastMessage = "已启用，识别到 ${platforms.size} 个渠道，去搜第一首歌吧"
+                    tab = Tab.SEARCH
+                }
             } else {
                 toastMessage = "已启用，但没识别到渠道，可在「音源」里点「检测可用性」再试"
                 tab = Tab.SOURCES
@@ -533,9 +554,18 @@ fun MusicApp() {
                             onImportLink = { showPasteDialog = true },
                             onToggle = { plugin, enabled ->
                                 scope.launch {
-                                    store.saveSources(
-                                        sources.map { if (it.id == plugin.id) it.copy(enabled = enabled) else it }
-                                    )
+                                    val saved = runCatching {
+                                        store.saveSources(
+                                            sources.map { if (it.id == plugin.id) it.copy(enabled = enabled) else it }
+                                        )
+                                    }.isSuccess
+                                    // A newly enabled source retires the
+                                    // stale no-source prompt (§5.1-4).
+                                    if (saved && enabled && searchNoticeKind == SearchNoticeKind.NO_SOURCE) {
+                                        searchNotice = null
+                                        searchNoticeKind = null
+                                        searchSuggestion = null
+                                    }
                                 }
                             },
                             onDelete = { plugin ->
@@ -1329,7 +1359,7 @@ private fun SearchScreen(
             }
             EmptyState(
                 "输入歌名或歌手",
-                message = "搜到后点歌曲即可播放，播放失败会自动换源重试"
+                message = "搜到后点歌曲即可播放"
             )
         }
 
@@ -1925,7 +1955,11 @@ private fun MiniPlayer(controller: PlayerController, onOpen: () -> Unit) {
             val playInteraction = remember { MutableInteractionSource() }
             // Spinner while pending/buffering; the one semantic reads
             // the next action, visible status text reads the state.
-            val playAction = if (loading || isPlaying) "暂停" else "播放"
+            val playAction = when {
+                unavailable -> "重试播放"
+                loading || isPlaying -> "暂停"
+                else -> "播放"
+            }
             Box(
                 modifier = Modifier
                     .size(FoliaTokens.TouchMin)
